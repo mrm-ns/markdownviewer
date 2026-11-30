@@ -18,6 +18,9 @@
   --shadow: 0 8px 24px rgba(140, 149, 159, 0.2);
   --muted: #656d76;
   --search-hit-bg: #fff3bf;
+  /* 语义色：警告（未保存）/ 危险（放弃、删除）。走变量，换主题时不必再改各处硬编码 */
+  --md-warn: #d29922;
+  --md-danger: #f85149;
 }
 
 [data-app-theme="dark"] {
@@ -40,6 +43,8 @@
   --shadow: 0 8px 24px rgba(1, 4, 9, 0.6);
   --muted: #8b949e;
   --search-hit-bg: #5b4a1f;
+  --md-warn: #d29922;
+  --md-danger: #f85149;
 }
 
 * {
@@ -1643,6 +1648,124 @@ body.sidebar-collapsed .sidebar-resizer {
     border-radius: 0;
   }
   .pdf-modal-status {
+    display: none;
+  }
+}
+
+/* ===== 整页编辑弹层（v1.1.26） ===== */
+/* 编辑当前文档的**整篇源码**。与 pdf-modal 同一套范式（fixed 遮罩 + flex 居中弹层），
+   但这里是写作面而不是预览面：源码动辄几百行，所以取「接近全屏」的高度，
+   矮弹层只会逼用户反复滚动。 */
+.page-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.page-editor[hidden] {
+  display: none;
+}
+
+/* 弹层打开时锁背景滚动：否则滚轮会滚到后面的正文，让人以为编辑面没盖住整页。
+   注意真正的滚动容器是 .content（overflow-y: auto）—— 只锁 body 挡不住它。 */
+body.page-editor-open {
+  overflow: hidden;
+}
+
+body.page-editor-open .content {
+  overflow: hidden;
+}
+
+.page-editor-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(1200px, 96vw);
+  height: min(92vh, 100%);
+  background: var(--drawer-bg);
+  border: 1px solid var(--drawer-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.page-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--drawer-border);
+  flex-shrink: 0;
+}
+
+.page-editor-header h2 {
+  margin: 0;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.page-editor-status {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「未保存」用颜色区分，不加闪烁动画：写作时反复闪动反而干扰 */
+.page-editor-status.is-dirty {
+  color: var(--md-warn);
+}
+
+/* 已确认「放弃修改」的取消按钮：变成危险色，让「再点一次就真丢」看得见 */
+.page-editor-actions .btn.is-danger {
+  color: var(--md-danger);
+  border-color: var(--md-danger);
+}
+
+.page-editor-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 16px;
+  border: 0;
+  outline: none;
+  resize: none;
+  tab-size: 2;
+  /* 源码不折行：自动折行会让缩进层级失去参照，看不清结构（横向滚动即可） */
+  white-space: pre;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: var(--md-code-size, 13.5px);
+  line-height: 1.6;
+  color: var(--app-fg);
+  background: var(--input-bg);
+}
+
+@media (max-width: 720px) {
+  .page-editor {
+    padding: 0;
+  }
+  .page-editor-dialog {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border: 0;
+  }
+  .page-editor-status {
     display: none;
   }
 }

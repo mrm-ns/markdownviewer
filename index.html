@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.25">
+  <link rel="stylesheet" href="css/style.css?v=1.1.26">
 
   
   
@@ -49,6 +49,10 @@
             <button id="btn-clear-text-color" class="btn" title="取消选中文字的颜色，恢复为普通正文（代码块除外）">🚫 取消颜色</button>
           </span>
           <button id="btn-undo-edit" class="btn" title="撤销上一条改动">↩︎ 撤销改动</button>
+          <!-- 整页编辑（v1.1.26）：编辑当前文档的**整篇源码**。
+               与「⚙ 设置 → 编辑模式」无关 —— 两种模式下这个按钮都能直接进入整页编辑，
+               设置里的选项只决定「右键 → ✏️ 编辑」默认打开哪一种编辑面。 -->
+          <button id="btn-fullpage-edit" class="btn" title="整页编辑：编辑当前文档的完整源码（Ctrl+S 保存 / Esc 取消）">✏️ 整页编辑</button>
           <div class="export-dropdown" id="export-dropdown">
             <button id="btn-export-menu" class="btn" title="导出当前文档">📤 导出 ▾</button>
             <div class="export-dropdown-menu" id="export-dropdown-menu" hidden>
@@ -286,6 +290,19 @@
 
       <div class="drawer-body">
         <div class="form-row">
+          <label for="edit-mode-select">编辑模式</label>
+          <select id="edit-mode-select">
+            <option value="block">分块编辑（点哪块改哪块，默认）</option>
+            <option value="page">整页编辑（编辑整篇源码）</option>
+          </select>
+          <div class="pdf-preview-hint">
+            只决定「正文右键 → ✏️ 编辑」打开哪个编辑面：分块编辑只改选中的那一块，
+            整页编辑弹出整篇源码（Ctrl+S 保存 / Esc 取消）。
+            顶栏的「✏️ 整页编辑」按钮在两种模式下都能直接整页编辑。
+            复制 / 缩进 / 插入 / 删除等其它右键项不受影响。
+          </div>
+        </div>
+        <div class="form-row">
           <label for="reading-width">阅读宽度</label>
           <select id="reading-width">
             <option value="760">窄（760px）</option>
@@ -349,6 +366,26 @@
   </div>
 
 
+  <!-- 整页编辑弹层（v1.1.26）：编辑当前文档的**整篇源码**。
+       与分块编辑框（.inline-editor / .code-editor）共用 applySourceChange 保存，
+       但**不靠失焦保存** —— 整页编辑必须显式「保存」（Ctrl+S）或「取消」（Esc）：
+       整篇内容的误落盘代价太大，点一下别处就自动保存不能接受。 -->
+  <div id="page-editor" class="page-editor" hidden>
+    <div class="page-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="page-editor-title">
+      <div class="page-editor-header">
+        <h2 id="page-editor-title">✏️ 整页编辑</h2>
+        <div class="page-editor-actions">
+          <span id="page-editor-status" class="page-editor-status"></span>
+          <button id="btn-page-editor-save" class="btn" title="保存整篇修改（Ctrl+S）">💾 保存</button>
+          <button id="btn-page-editor-cancel" class="btn" title="放弃修改并关闭（Esc）">取消</button>
+          <button id="btn-page-editor-close" class="btn-icon" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <textarea id="page-editor-textarea" class="page-editor-textarea" spellcheck="false"
+                autocomplete="off" aria-label="文档源码"></textarea>
+    </div>
+  </div>
+
   <!-- 文档列表右键菜单 -->
   <div id="context-menu" class="context-menu" hidden>
     <button id="ctx-rename" class="context-menu-item">✏️ 重命名</button>
@@ -362,6 +399,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.25"></script>
+  <script src="app.js?v=1.1.26"></script>
 </body>
 </html>

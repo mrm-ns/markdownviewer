@@ -1,6 +1,6 @@
 # AI / 开发者协作开发流程
 
-> 本文档整篇注入 AI 上下文，**上限 65536 字节**；请保持 **< 50KB**。
+> 本文档整篇注入 AI 上下文，**注入上限 65536 字节**；超出会被**从尾部截断**（等于 §9/§10 静默丢失）。
 > 新增内容前先删等量旧内容；只写「改代码前必须知道的事」，不复述历史（逐版本复盘看 `CHANGELOG.md`）。
 
 ## 1. 项目定位
@@ -68,7 +68,7 @@ markdownviewer/
 | Markdown 渲染 | `builtinMarkdown`、`builtinInline`、`builtinParseList`、`highlightCode`、`highlightWithRules`、`getSyntaxRules` |
 | 图片 | `extractHtmlImages`、`resolveImageSrc`、`restoreHtmlImages`（`restoreHtmlImages_broken` 是死代码，勿参照）、`openImageLightbox`/`closeImageLightbox`（见 §6.6） |
 | 内部跳转 | `resolveWorkspacePath`、`findAnchorElement`、`anchorLooseKey`、`scrollToAnchor`（见 §6.21） |
-| 编辑 / 插入 / 缩进 / 删除 | `startEditTextElement`、`startEditCodeBlock`、`applySourceChange`、`computeInsertPadding`、`startInsertEditor`、`computeMenuInsertCtx`、`computeIndentAvailability`、`applyIndentBlock`、`deleteBlock`、`deleteSourceLines`（见 §6.1–§6.5、§6.7） |
+| 编辑 / 插入 / 缩进 / 删除 | `startEditForTarget`（编辑面唯一分发点）、`openPageEditor`/`savePageEditor`（整页编辑，见 §6.24）、`startEditTextElement`、`startEditCodeBlock`、`applySourceChange`、`computeInsertPadding`、`startInsertEditor`、`computeMenuInsertCtx`、`computeIndentAvailability`、`applyIndentBlock`、`deleteBlock`、`deleteSourceLines`（见 §6.1–§6.5、§6.7） |
 | 右键菜单 | 文件树菜单、正文菜单（见 §6.9、§6.10） |
 
 `css/style.css`：布局、GitHub 风格正文、代码块、抽屉、右键菜单、编辑框、折叠。
@@ -119,13 +119,8 @@ markdownviewer/
 { className: 'symbol',   pattern: /[><+*()@!~=|&;{}\[\]:?]/ }  // < > 本身 = 符号色
 ```
 
-- 分工原理：扫描到 `<` 时变量规则的 `(?<=<)` 不成立 → 符号规则吃掉 `<`；走到内容处 `(?<=<)` 成立 → 变量色；
-  `>` 处又不成立 → 符号规则吃掉。即**用 lookbehind 让规则只在「尖括号内部」生效**，无需真配对解析。
-- 内容类必须排除空白（`[^\s<>]+`）：否则 `echo a > x && echo b > y` 会把两个 `>` 之间的整段命令染成变量色；
-  写成 `[^\s<>]+` 后 `<<EOF`、`2>&1` 自然不匹配。
-- 用的都是 lookbehind/lookahead（**非捕获**），不会破坏约束 1 的 `m[i+1]` 对齐。
-- YAML 里的 `<变量>` 与 bash「颜色一样」靠的是**同一个 `className`**（都输出 `hljs-variable` → CSS 里映射到 `var(--md-variable)`），
-  不是在 YAML 侧另写颜色。已知代价：值里内嵌 XML（`html: <b>x</b>`）会把标签名染成变量色，可接受。
+- 分工原理：用 lookbehind 让规则只在「尖括号内部」生效，无需真配对解析（`<` 处 `(?<=<)` 不成立 → 符号色，内容处成立 → 变量色）。内容类必须排除空白（`[^\s<>]+`），否则 `echo a > x && echo b > y` 会把两个 `>` 之间整段染成变量色；写成 `[^\s<>]+` 后 `<<EOF`、`2>&1` 自然不匹配。
+- 用的都是 lookbehind/lookahead（**非捕获**），不破坏约束 1 的 `m[i+1]` 对齐。YAML 的 `<变量>` 与 bash 同色靠**同一个 `className`**（`hljs-variable` → `var(--md-variable)`），不在 YAML 侧另写颜色；已知代价：值里内嵌 XML 会把标签名染成变量色，可接受。
 
 ### 4.2 注册与加载
 
@@ -303,9 +298,7 @@ node tools/split_app.js --checkall   # 与基线逐行比对（最强证据；�
 node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 ```
 
-**为什么不是「每模块一个独立 IIFE」**：`js/app.js` 里顶层函数的**裸调用点有 838 处**（`toast` 110、`escapeHtml` 55…），
-独立 IIFE 意味着全部改成 `MD.xxx(...)`，回归风险远超收益。片段+拼接则**函数体一个字都不用动**，
-产物仍是单文件、双击 `index.html` 照常可用（无构建依赖）。**拼接只是开发期整理手段，不是运行时构建。**
+**不要改成「每模块一个独立 IIFE」**：顶层函数的**裸调用点有 838 处**（`toast` 110、`escapeHtml` 55…），改成 `MD.xxx(...)` 回归风险远超收益。拼接产物仍是单文件、双击 `index.html` 照常可用 —— **拼接只是开发期整理手段，不是运行时构建**。
 
 片段书写约定：
 
@@ -322,32 +315,33 @@ node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
   而 BOM 会随拼接落到 `js/app.js` **中间**（`node --check` 照样通过，但与基线哈希对不上）。
   用 `write`/`edit` 工具改，或改完检查前 3 字节不是 `EF BB BF`。
 
-**`bindEvents` 已拆成 9 行调度 + 7 个功能域子函数**：
+**`bindEvents` 已拆成 9 行调度 + 9 个功能域子函数**：
 
 ```js
 function bindEvents() {
   bindFileOpenEvents();      // 打开文件/文件夹/默认目录下拉
-  bindThemeDrawerEvents();   // 主题抽屉/配色编辑器/PDF 预览/导入导出
+  bindThemeDrawerEvents();   // 主题抽屉/配色编辑器/PDF 预览/导入导出/设置抽屉
   bindSidebarEvents();       // 搜索框/侧边栏切换/搜索结果点击
   bindSidebarMenuEvents();   // 文档列表右键菜单
-  bindContentMenuEvents();   // 正文右键菜单：复制/编辑/插入/缩进/删除
+  bindContentMenuEvents();   // 正文右键菜单：复制/编辑/插入/缩进/删除 + 工具栏（撤销/整页编辑/导出）
   bindContentJumpEvents();   // 工作区跳转/图片放大预览
+  bindQuickToggleEvents();   // 一键深色/侧栏拖宽
+  bindPageEditorEvents();    // 整页编辑弹层：保存/取消/遮罩/Ctrl+S/Tab 缩进（§6.24）
   bindGlobalEvents();        // 拖拽打开/快捷键
 }
 ```
 
 - 原来的局部 `const`（`fileInput`/`folderInput`/`themeInput`）拆开后**不再共享**，
   必须在用到它的子函数里各自 `document.getElementById` 现查，否则 `xxx is not defined`。
-- 等价性验证：拆分前后 `addEventListener` 数量（88）与匿名函数数量（95）必须一致。
+- 新增功能域一律写成 `bindXxxEvents()` 并在 `bindEvents` 里加一行；子函数之间**不共享局部变量**（§6.13）。
 - 整段重写某个函数时，在 `tools/split_app.js` 的 `REWRITTEN_FUNCS` 里按**函数区间**登记（见 §6.12）。
 - 发布流程已适配：`update_version.py` 的真实版本来源是 `src/60-ui-init.js`，改完片段会**自动 `--bundle`**。
 
 ### 6.9 右键菜单：按「实测高度」夹进视口，且主菜单绝不能加 overflow
 
-原实现按写死的 `top: Math.min(y, innerHeight - 120)` 摆放，那个 `120` 是按「早期只有 3 项菜单」估的常数；
-后来加了缩进二级菜单与删除项，菜单变高、底部溢出约 80px，**最下面的「删除」最先被裁**。
+不要按写死的视口高度估算摆放（`innerHeight - 120` 那种常数）：菜单一变高就底部溢出，**最下面那一项最先被裁**。
 
-修复：`clampMenuIntoViewport(menu, x, y)`，在 `document.body.appendChild(menu)` **之后**调用
+`clampMenuIntoViewport(menu, x, y)` 是唯一摆放点，在 `document.body.appendChild(menu)` **之后**调用
 （未挂载的节点量到的高度是 0），用 `getBoundingClientRect()` 量**真实高度**再摆放：
 ① 默认在光标下方；② 下方放不下就整体上移让底边贴住视口底部；③ 上移后顶边仍越界（菜单比视口还高）就夹到 `margin`；
 ④ 横向同理（先翻到光标左侧，仍放不下则贴左边）。**这个问题完全由 JS 解决，不要用 CSS 兜底。**
@@ -368,9 +362,7 @@ function bindEvents() {
 ### 6.10 菜单参数一个布尔只表达一件事
 
 `buildContentCtxMenuHtml(opts)` 的 `opts.hasBlockTarget` 控制的是**「📋 复制 / 🏷️ 更改类型 / ✏️ 编辑」这一整组**。
-v1.0.72 加「删除」时把它误传给删除判据（`hasBlockTarget: canDeleteBlock`，而该值对代码文件恒为 `false`）
-→ `blockHtml` 整块为空，加上代码文件本就 `insertMode/indentMode='none'`、也不提供删除 → `hasAny=false`
-→ `showContentCtxMenu` 直接 `return`，**整个菜单都不弹**（表现为弹出浏览器原生右键菜单）。
+曾把删除判据（`canDeleteBlock`，对代码文件恒 `false`）误传给它 → `blockHtml` 全空，而代码文件本就无插入/缩进/删除 → `hasAny=false` → `showContentCtxMenu` 直接 `return`，**整个菜单都不弹**（表现为弹出浏览器原生右键菜单）。
 
 正确写法：`hasBlockTarget: hasBlockItems`（有块目标）+ `canDelete: canDeleteBlock`（独立判据）。
 **教训：给菜单生成器加新区块时新增独立参数，不要复用语义不同的既有参数** ——
@@ -405,22 +397,14 @@ v1.0.72 加「删除」时把它误传给删除判据（`hasBlockTarget: canDele
 
 ### 6.12 `--checkall` 的差异放行：逐行白名单 + 函数区间
 
-`--checkall` 用逐行白名单（`KNOWN_FIXED`）放行有意修改，但**整段重写**某个函数时差异会膨胀到几十行，
-逐行登记既啰嗦又失去审计意义 → 用 `REWRITTEN_FUNCS` 按**函数区间**放行，并单独打印
-`ℹ 整函数重写：N 行（函数名）`，审计时一眼看出「哪个函数被整段重写了」。
+`--checkall` 用逐行白名单（`KNOWN_FIXED`）放行有意修改；**整段重写**函数时差异会膨胀到几十行，逐行登记既啰嗦又失去审计意义 → 用 `REWRITTEN_FUNCS` 按**函数区间**放行，并单独打印 `ℹ 整函数重写：N 行（函数名）`。
 
 **实现要点**：判定差异行是否落在区间内，必须用该行在**原始基线里**的下标（`srcIdx`），
 **不能**在拼接产物里按内容反查 —— `} else {`、空行这类重复内容在全文出现多次，按内容反查会定位到错误的函数。
 
 ### 6.13 嵌套辅助函数必须提到 IIFE 顶层
 
-点「📂 打开默认目录」「📌 设定默认目录」曾完全无反应，控制台报
-`Uncaught ReferenceError: closeExportMenu is not defined`。根因：拆分 `bindEvents` 后，
-`closeExportMenu` 被留在 `bindContentMenuEvents` **内部**，而 `bindFileOpenEvents` 也调用它 ——
-拆分前同在一个大函数里**天然可见**，拆分后**作用域隔离**。
-
-这个错误特别危险：① 语法完全合法（`node --check` 查不出来）；②「标识符有声明」为真但「对调用方可见」为假；
-③ 只在运行时点到那个按钮才暴露。
+`Uncaught ReferenceError: closeExportMenu is not defined`：拆分 `bindEvents` 后该函数被留在 `bindContentMenuEvents` **内部**，而 `bindFileOpenEvents` 也调用它 —— 拆分前同一函数里**天然可见**，拆分后**作用域隔离**。这类错误特别危险：① 语法合法（`node --check` 查不出）；②「有声明」为真但「对调用方可见」为假；③ 只在点到那个按钮才暴露。
 
 **规则：被多个功能域调用的辅助函数必须提到 IIFE 顶层（缩进 2）**；
 若它依赖某个子函数里的局部变量（如缓存的 DOM 引用），改成在函数内部 `document.getElementById` 现查。
@@ -447,10 +431,7 @@ v1.0.72 加「删除」时把它误传给删除判据（`hasBlockTarget: canDele
 **关键约束**：快照模式下**不能**假装重载成功（如悄悄从缓存恢复旧内容）—— 那会让用户以为看到了磁盘最新状态。
 浏览器安全模型就是不允许脚本重读用户曾选过的目录。**如实告知 > 静默给出过期数据。**
 
-保留阅读现场（用户选定方案）：文档仍在则用 `openFile(item, true)`（`keepScroll=true`）重读并恢复两级滚动
-（`.content` 的 `scrollTop` + `window.scrollTo`）；文档已被删除/改名则回欢迎页并**点名是哪个文件**。
-异步期间加 `.spinning` + `disabled` 防连点，在 `.then` 里恢复（不用 `.finally`，兼容性更稳），
-并尊重 `prefers-reduced-motion`。
+保留阅读现场：文档仍在则 `openFile(item, true)`（`keepScroll=true`）并恢复两级滚动（`.content` 的 `scrollTop` + `window.scrollTo`）；已被删除/改名则回欢迎页并**点名是哪个文件**。异步期间加 `.spinning` + `disabled` 防连点，在 `.then` 里恢复（不用 `.finally`），尊重 `prefers-reduced-motion`。
 **测试注意**：用桩 DOM 测按钮绑定时**不要用通用循环覆盖 `addEventListener`**（踩过：覆盖成空函数后绑定没被记录，
 看起来像「按钮没绑定」，实际是测试桩的 bug）—— 事件桩要真的把回调存进数组。
 
@@ -466,8 +447,7 @@ v1.0.72 加「删除」时把它误传给删除判据（`hasBlockTarget: canDele
 
 细节：
 
-1. `box-sizing` 保持 `content-box`，**背景紧贴图片边缘、不加内边距**：v1.1.01 曾留 6px `padding`
-   （想「让底板看得出来」），用户反馈「像相框把图片包起来」—— 需求是**只补一层底板**。故 `padding` 恒为 `0`、`border-radius` 为 `0`。
+1. `box-sizing` 保持 `content-box`，**背景紧贴图片边缘、不加内边距**（曾留 6px `padding`，用户反馈「像相框把图片包起来」）；需求只是**只补一层底板**，故 `padding`/`border-radius` 恒为 `0`。
 2. 变量要带兜底 `var(--md-image-bg, transparent)`：即使 JS 没跑，外观也与改动前完全一致。
 3. 关闭时把变量设为 `transparent`，而不是删 class —— 状态只有一处，没有「class 忘了摘」的中间态。
 4. **向后兼容**：老 `localStorage` 里没有新字段，判断要用 `parsed.imageBackground !== false`，
@@ -526,21 +506,13 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 1. **必须 `absolute`，绝不能 `fixed`** —— `fixed` 在分页媒体里**每页**重复；绝对定位相对首页内容框，天然只在第一页。
 2. **logo 必须落在内容框内（绘制区内）**，不要试图画进 `@page` 页边距：靠 `@page :first` 把内容框顶抬上去，
    等于把「留白区」变成「绘制区」，效果一样却不会触发裁剪。
-3. **绝不能用负偏移**。v1.1.04→v1.1.06 连踩两次（写 `top:-20mm; right:-18mm` 想推进留白 → **整块不可见**）。
-   真渲染看内容流才知道原因：**Chromium 把每页内容裁剪在 `@page` 内容框内**（每页流里都有 `… re W* n`，范围正是内容框），
-   越界的 logo **连绘制指令都没有**；而且它溢出还会触发**整页缩放**（实测内层 CTM 从 `3.125` 掉到 `2.9039`，
-   整篇被缩小、页数都变了）。**想更靠上只能收紧首页上边距，负偏移永远不要用。**
+3. **绝不能用负偏移**：**Chromium 把每页内容裁剪在 `@page` 内容框内**（内容流里 `… re W* n`），越界的 logo **连绘制指令都没有**，而且它溢出还会触发**整页缩放**（CTM 变小、页数变多）。想更靠上只能收紧首页上边距。
 4. **logo 必须内联成 data URL**：导出时 HTML 写到临时文件、以 `file://` 打开，相对路径取不到（与正文图片同理，走 `loadPdfLogo`）。
 5. **必须优雅降级**：`file://` 下 `fetch` 被拦截 → 读不到就**不印水印**（回调 `null`），绝不抛错或阻断导出；
    放不下（宽 < 4mm）时走同一条路径，且**连同 `@page :first` 一起不出**，版面回到与「从来没有水印」完全一致。
-6. 素材：水印只用 `hutao-logo-300.jpg`（300×300 / 26KB，base64 34KB），原图 `hutao.jpg` 是 1022×1022/127KB（base64 169KB）——
-   内联原图每次多传 169KB 且要在浏览器里 canvas 缩放。小图缺失时回退原图+`downscaleLogoBlob`（该函数不是死代码）。
-   **改素材时两个文件都要更新**；小图用系统工具重生成（如 PowerShell + System.Drawing 缩到 300×300、JPEG 90），不要引入构建步骤/npm。
+6. 素材：只用 `hutao-logo-300.jpg`（300×300，base64 34KB）；原图 `hutao.jpg`（base64 169KB）只在小图缺失时回退 + `downscaleLogoBlob`（不是死代码）。**改素材时两个文件都要更新**，小图用系统工具重生成（PowerShell + System.Drawing），不引入构建步骤。
 7. **三处调用点都要带 logo**（`exportCurrentPdf`、`refreshPdfPreview`、`generatePdfPreview`），否则会出现「预览没有、导出才有」。
 
-**两条实测结论（改这块前请先读）**：`@page :first { margin-top: X }` 在 Edge/Chromium 上**有效且只影响首页**
-（首页内容框顶 20.11mm → 3.97mm，第 2/3/4 页仍 20.11mm）；`body { padding-top: X }` **只作用于第一页片段**
-（首页首行正好下移 X，第 2 页一字未变）。
 
 **量测方法**（真渲染 + 解析 PDF 内容流，Python 标准库 `zlib` 即可，无需第三方库）：
 
@@ -573,8 +545,7 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 
 选中正文文字 → 插入 `<font color="...">`（**代码文件除外**：`isCodeFile()` 会拦下并提示，往 `.py`/`.json` 里插会破坏源码）。
 
-旧实现只拿**选中的文字内容**在源码里搜，要求「全文唯一命中」，否则报「无法在源码中唯一确定选中的文字」——
-于是**同一行里出现两次的同一个词完全没法上色**。现在改用**选区在 DOM 里的字符偏移**反推源码位置，位置天然唯一：
+按**文字内容**搜源码要求「全文唯一命中」，**同一行里出现两次的同一个词就没法上色**；改用**选区在 DOM 里的字符偏移**反推源码位置，位置天然唯一：
 
 1. `collectVisibleText(block)` 收集块内可见字符，记住每个字符属于哪个文本节点、节点内偏移；
 2. `domPointToIndex(...)` 把选区起点/终点换算成块内字符序号 —— **终点偏移指向「最后一个字符之后」、超出节点文字长度，
@@ -623,9 +594,7 @@ server ntp1.aliyun.com iburst
 
 ### 6.19 导出：图片必须按「页面当前渲染尺寸」固化，不能只靠 `max-width: 100%`
 
-导出文档里的 `img` 只有 `max-width: 100%`、**没有固定宽度**，最终尺寸由**导出文档自身的容器宽度**决定，
-不是用户在页面上看到的尺寸。于是「阅读器窄（窗口没最大化 / 侧栏展开）把 700px 原图压到 600px」
-而「导出容器 852px」时，导出会按 700px 铺开 —— 用户看到的就是「导出的图片用原始文件大小」。
+导出文档里的 `img` 只有 `max-width: 100%`、**没有固定宽度**，尺寸由**导出文档自身容器宽度**决定 —— 阅读器窄时压到 600px 的 700px 原图，导出容器 852px 会按 700px 铺开，用户看到的就是「导出的图片用原始文件大小」。
 
 **做法**：`inlineImagesForExport()` 在 `cloneNode` **之后**调 `freezeRenderedImageWidths(sourceContainer, clone)`，
 按**活的** container 量 `getBoundingClientRect().width`，写成 `style.width = Npx`。
@@ -671,9 +640,7 @@ server ntp1.aliyun.com iburst
 ### 6.21 锚点由 `findAnchorElement()` 做宽容匹配；不要改 `slugify()` 去迁就手写链接
 
 标题 id 由 `slugify()` 生成，它会**删掉标题里的标点**（`## 四、Kubernetes 安装` → `四kubernetes-安装`），
-而笔记里跨文档引用的 fragment 常是**照标题原文手写**的（`…/09 Kubernetes_简介和安装.md#四、Kubernetes-安装`）。
-字面不等 → `getElementById` 落空，而 `scrollToAnchor` 查不到就**静默不动**，表现为
-「文档打开了，但停在页首、不跳标题」（v1.1.22 用户报告；同一份 notes 里 30/649 条锚点如此）。
+而笔记里跨文档引用常**照标题原文手写** fragment（如 `#四、Kubernetes-安装`）→ 字面不等、`getElementById` 落空，`scrollToAnchor` 查不到就**静默不动**（表现为「文档打开但停在页首、不跳标题」）。
 
 修复在 `scrollToAnchor` / `findAnchorElement`（`src/21-core-anchor.js`），三级依次尝试：
 ① 精确 id → ② 同一 `slugify` 归一后再查 id → ③ 逐个标题比「宽容键」
@@ -741,6 +708,34 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 **一键深色**：`#btn-toggle-dark` → `toggleDarkMode()` 翻转 `state.theme.isDark` 后走 `applyTheme()`
 （`data-app-theme` 属性的唯一写入点仍是 `applyTheme`，不要在按钮里自己设属性）。深色是**整个应用**的变化
 （工具栏/侧栏/正文背景），所以主题抽屉里那个开关的文案是「深色界面」，不要退回「深色文档背景」。
+
+### 6.24 编辑模式：分块 / 整页，分发只有 `startEditForTarget()` 一处（v1.1.26）
+
+| 模式 | `settings.editMode` | 点「✏️ 编辑」打开 | 保存时机 |
+|---|---|---|---|
+| 分块编辑（默认） | `'block'` | 把被点那一块换成 textarea | **失焦即保存**（历史行为） |
+| 整页编辑 | `'page'` | `#page-editor` 弹层，编辑整篇源码 | **必须显式保存**（Ctrl+S / 💾 保存） |
+
+四条必须守住的点：
+1. **整页编辑绝不能失焦保存**：整篇内容点一下别处就落盘，代价不可逆（撤销栈只有 20 步、且不跨文档）。
+   所以弹层只有「保存 / 取消」两条出口；取消走**两步放弃**（第一次只把按钮改成「⚠ 放弃修改」+ toast，第二次才真丢），
+   与项目「不用 `window.confirm`」的口径一致。`textarea` 的 `input` 必须复位 `discardArmed`，
+   否则「确认放弃 → 又改两行 → 一按 Esc 就全丢」。
+2. **分发不许各写一份**：动态菜单处理器与静态菜单兜底处理器都只调 `startEditForTarget(target)`；
+   编辑面判定（`normalizeEditMode` 脏值回落、无块目标时退回整页编辑）只在那一处。
+   菜单文案由 `editMenuLabel()` 传给 `buildContentCtxMenuHtml({ editLabel })`，`editLabel` 必须过 `escapeHtml`。
+3. **保存必须回到 `applySourceChange()`**（入撤销栈 + 重渲染就地保滚动 + 写盘提示）：
+   整页保存先关弹层再调它，不要在弹层里直接 `state.currentText = …`。
+   `pageEditorOriginal` 存的是**打开时**的原文，未修改就保存必须只关不写（否则白白多一次写盘 + 一条撤销记录）。
+4. **换文档必须放弃整页编辑**（写盘按 `state.currentPath` 找句柄，最危险的一类 bug）：`openPageEditor` 记
+   `pageEditorPath`，`savePageEditor` 开头比对 `state.currentPath`，不一致就提示「内容属于「X」」并**放弃保存**；
+   `openFile()` 开头在**换文档**时 `closePageEditorNow()`（同一篇重载不动弹层，否则会把正在写的内容丢掉）。
+   否则「打开 A → 整页编辑 → Ctrl+O 换到 B → Ctrl+S」会把 A 的内容覆盖进 B。
+
+`#btn-fullpage-edit`（工具栏）与设置里的模式**无关**：两种模式下都能直接进整页编辑。
+弹层是 `index.html` 的常驻节点，事件只在 `bindPageEditorEvents()` 里绑一次，不要写进 `openPageEditor()`（会叠加监听）。
+Esc 是多层共用的键：弹层打开时其它 document 级 Esc 处理器必须 `if (isPageEditorOpen()) return;` **显式让位**
+（`stopPropagation` 挡不住同一节点上的兄弟监听，否则一次 Esc 会连抽屉一起关掉）。
 
 ## 7. 如何测试
 

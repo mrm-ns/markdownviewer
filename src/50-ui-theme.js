@@ -251,7 +251,9 @@
           // 与历史版式完全一致（不能因为升级就把正文拉宽）。
           readingWidth: normalizeReadingWidth(parsed.readingWidth),
           // 工作区文档链接是否新窗口打开：同样默认关闭（=== true 才开）。
-          openInternalLinksInNewTab: parsed.openInternalLinksInNewTab === true
+          openInternalLinksInNewTab: parsed.openInternalLinksInNewTab === true,
+          // 编辑模式（v1.1.26）：只认 'page'，其余（含老版本没这个字段）一律 'block' = 历史行为。
+          editMode: normalizeEditMode(parsed.editMode)
         };
       }
     } catch (e) {
@@ -290,6 +292,12 @@
     if (!isFinite(n)) return 900;
     if (n === 0) return 0;
     return Math.round(Math.min(1600, Math.max(600, n)));
+  }
+
+  // 编辑模式校验（v1.1.26）：唯一出口，避免 localStorage 里的脏值让「编辑」按钮找不到编辑面。
+  // 只允许 'block'（分块编辑，默认）与 'page'（整页编辑），其余一律回落 'block'。
+  function normalizeEditMode(value) {
+    return value === 'page' ? 'page' : 'block';
   }
 
   function applySettings() {
@@ -335,6 +343,9 @@
     // 阅读宽度（设置抽屉）：0 也要能回填（String(0) === '0'，对应 <option value="0">占满窗口</option>）
     const readingWidthSelect = document.getElementById('reading-width');
     if (readingWidthSelect) readingWidthSelect.value = String(state.settings.readingWidth);
+    // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑
+    const editModeSelect = document.getElementById('edit-mode-select');
+    if (editModeSelect) editModeSelect.value = normalizeEditMode(state.settings.editMode);
   }
 
 

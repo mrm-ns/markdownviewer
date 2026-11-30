@@ -1012,6 +1012,14 @@
 
   async function openFile(item, keepScroll) {
     if (!item || !item.file) return;
+    // 整页编辑弹层还开着就切到**另一篇**：弹层里的内容属于上一篇，继续开着会让人以为在改新文件，
+    // 保存时还会按 state.currentPath 把它写进新文件 —— 切换时直接关掉。
+    // 同一篇重载（keepScroll / 重载目录）不动弹层，避免把正在写的内容丢掉。
+    if (isPageEditorOpen() && (state.currentPath || '') !== (item.path || '')) {
+      const wasDirty = isPageEditorDirty();
+      closePageEditorNow();
+      if (wasDirty) toast('已切换文档，未保存的整页编辑内容已放弃');
+    }
     // 切走之前先记住上一篇读到哪儿（此时 state.currentPath 还是上一篇）
     rememberCurrentReadingPosition();
     try {

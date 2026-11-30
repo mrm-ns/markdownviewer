@@ -337,6 +337,10 @@ function cmdCheckAll() {
     /^\s{4}const openLinksToggle = document\.getElementById\('open-links-new-tab-toggle'\);$/,
     /^\s{4}\/\/ 外部链接是否在新窗口打开：纯行为开关，不需要重渲染 ——$/,
     /^\s{10}\/\/ 「设置 → 链接在新窗口打开」开启时，用 window\.open 在新窗口打开。$/,
+    // v1.1.26 编辑模式（分块 / 整页）：settings 与 loadSettings 的**末尾**追加 editMode，
+    //   于是原先的「最后一个字段」补了逗号 —— 原文一字未动，只是行尾多了 `,`。
+    /^\s{6}openInternalLinksInNewTab: false$/,
+    /^\s{10}openInternalLinksInNewTab: parsed\.openInternalLinksInNewTab === true$/,
   ];
   // 整函数重写的白名单：当一次修改是「整段重写」某个函数而不是改几行时，
   // 逐行白名单会膨胀到几十条、失去审计意义。这里按「函数体范围」放行：

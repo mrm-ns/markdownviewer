@@ -98,6 +98,219 @@
     });
   }
 
+  // ---------- 编辑模式与「点编辑」的分发（v1.1.26） ----------
+  // 两种编辑面：
+  //   · 分块编辑（'block'，默认）：只把被点的那个块换成 textarea ——
+  //     startEditTextElement / startEditCodeBlock / startEditTable / startEditCodeFile，**失焦即保存**；
+  //   · 整页编辑（'page'）：弹出覆盖全屏的弹层，编辑**整篇源码**，**必须显式保存**（Ctrl+S）。
+  //     「失焦即保存」对整篇内容是不可接受的风险：点一下别处就把整篇写回磁盘，误操作代价太大。
+  // 菜单里有两个「编辑」分发点（动态菜单 / 静态菜单兜底），一律走 startEditForTarget()，
+  // 不要在调用点里各写一份 if —— 那样两处行为迟早走偏。
+
+  // 整页编辑的会话状态：original = 打开时的原文（用于「有没有改过」与「未修改不落盘」），
+  // discardArmed = 「要丢弃未保存修改」是否已确认过一次（两步放弃，见 requestClosePageEditor）。
+  let pageEditorOriginal = '';
+  let pageEditorDiscardArmed = false;
+  // 打开弹层时**属于哪一份文档**。切换文档后 state.currentPath 已经变了，而 textarea 里还是上一篇的内容，
+  // 此时保存会把上一篇写进新文件（写盘按 state.currentPath 找句柄）—— 所以保存前必须比对路径。
+  let pageEditorPath = '';
+  // 状态行（行数/字符数是 O(n)）在大文件上每按键都算会掉帧，input 里做 150ms 防抖
+  let pageEditorStatusTimer = null;
+
+  function isPageEditorOpen() {
+    const overlay = document.getElementById('page-editor');
+    return !!overlay && !overlay.hidden;
+  }
+
+  function isPageEditorDirty() {
+    const textarea = document.getElementById('page-editor-textarea');
+    return !!textarea && textarea.value !== pageEditorOriginal;
+  }
+
+  function editMenuLabel() {
+    return normalizeEditMode(state.settings.editMode) === 'page' ? '✏️ 编辑整页' : '✏️ 编辑';
+  }
+
+  // 整页编辑框里的 Tab / Shift+Tab 缩进（纯函数，便于脱离浏览器断言）。
+  // 为什么这里要接管 Tab：整页编辑是在写**源码**（Markdown 列表嵌套 / 代码缩进都要空格），
+  // 而 Tab 默认会跳走焦点，等于在编辑面上写不了缩进。
+  // 行为按编辑器惯例：有选区 → 整选区的行一起 +/-2 空格；无选区 → 只动光标所在那一行。
+  function pageEditorIndentSelection(text, start, end, outdent) {
+    const src = String(text == null ? '' : text);
+    let s = Math.max(0, Math.min(Number(start) || 0, src.length));
+    let e = Math.max(s, Math.min(Number(end) || 0, src.length));
+
+    const lineStart = src.lastIndexOf('\n', s - 1) + 1; // s 恰在行首时得到 s 本身，不会吃上一行
+    // 选区终点正好落在**下一行行首**时，那一行不算入选区（与 VS Code 同口径）：
+    // 否则「从第 1 行拖到第 3 行行首」会连带缩进第 3 行；Shift+Tab 更会删掉**没被选中**那行的缩进。
+    const lineEndFrom = (e > s && src[e - 1] === '\n') ? e - 1 : e;
+    let lineEnd = src.indexOf('\n', lineEndFrom);
+    if (lineEnd === -1) lineEnd = src.length;
+
+    const block = src.slice(lineStart, lineEnd);
+    const lines = block.split('\n');
+    let firstDelta = 0;
+    const next = lines.map(function (line, i) {
+      if (!outdent) {
+        if (i === 0) firstDelta = 2;
+        return '  ' + line;
+      }
+      // 反缩进：优先去掉最多 2 个空格，其次 1 个制表符；行首本来就没缩进则保持原样
+      const m = /^(?: {1,2}|\t)/.exec(line);
+      const cut = m ? m[0].length : 0;
+      if (i === 0) firstDelta = -cut;
+      return line.slice(cut);
+    }).join('\n');
+
+    const outText = src.slice(0, lineStart) + next + src.slice(lineEnd);
+    const endShift = outText.length - src.length;
+    return {
+      text: outText,
+      // 起点夹到 lineStart：反缩进时 s + firstDelta 会变成负数，
+      // 若只夹到 0，光标会跑到**上一行行尾**（选区块首行无缩进时最明显）
+      start: Math.max(lineStart, s + firstDelta),
+      end: Math.max(lineStart, e + endShift)
+    };
+  }
+
+  function updatePageEditorStatus() {
+    const textarea = document.getElementById('page-editor-textarea');
+    const statusEl = document.getElementById('page-editor-status');
+    if (!textarea || !statusEl) return;
+    const text = textarea.value;
+    const lines = text === '' ? 0 : text.split('\n').length;
+    const dirty = text !== pageEditorOriginal;
+    statusEl.textContent = '共 ' + lines + ' 行 · ' + text.length + ' 字符' + (dirty ? ' · 未保存' : '');
+    statusEl.classList.toggle('is-dirty', dirty);
+    // 取消按钮的文案随「是否已确认丢弃」变化，让「再点一次才丢」这件事看得见
+    const cancelBtn = document.getElementById('btn-page-editor-cancel');
+    if (cancelBtn) {
+      cancelBtn.textContent = pageEditorDiscardArmed ? '⚠ 放弃修改' : '取消';
+      cancelBtn.classList.toggle('is-danger', pageEditorDiscardArmed);
+    }
+  }
+
+  function openPageEditor() {
+    if (state.currentText == null) {
+      toast('请先打开一个文档');
+      return;
+    }
+    const overlay = document.getElementById('page-editor');
+    const textarea = document.getElementById('page-editor-textarea');
+    if (!overlay || !textarea) return;
+    // 已经打开：只把焦点交回编辑框，绝不覆盖正在写的内容
+    if (!overlay.hidden) {
+      textarea.focus();
+      return;
+    }
+    // 统一换行：CRLF 会让「行数 / 字符数」与光标位置都难以对齐（与 startEditCodeFile 同口径）。
+    // 只有真的保存才写回，所以 CRLF 文件不编辑就永远不会被改写。
+    pageEditorOriginal = (state.currentText || '').replace(/\r\n/g, '\n');
+    pageEditorPath = state.currentPath || '';
+    pageEditorDiscardArmed = false;
+    textarea.value = pageEditorOriginal;
+    const titleEl = document.getElementById('page-editor-title');
+    if (titleEl) {
+      const name = state.currentPath ? String(state.currentPath).split('/').pop() : '';
+      titleEl.textContent = '✏️ 整页编辑' + (name ? ' · ' + name : '');
+      titleEl.title = state.currentPath || '';
+    }
+    overlay.hidden = false;
+    // 锁背景滚动：弹层是满屏的，正文若还能滚会让人以为编辑内容没盖住整页
+    document.body.classList.add('page-editor-open');
+    updatePageEditorStatus();
+    textarea.focus();
+    try {
+      textarea.setSelectionRange(0, 0);
+    } catch (e) {
+      // 某些环境不支持 setSelectionRange，忽略
+    }
+    textarea.scrollTop = 0;
+  }
+
+  // 真正关闭（丢弃内存里的编辑内容）。所有关闭路径最终都走这里，避免有的路径忘了清状态。
+  function closePageEditorNow() {
+    const overlay = document.getElementById('page-editor');
+    const textarea = document.getElementById('page-editor-textarea');
+    if (overlay) overlay.hidden = true;
+    // 整篇源码不留在 DOM 上：既省内存，也避免下次打开时闪一下旧内容
+    if (textarea) textarea.value = '';
+    pageEditorOriginal = '';
+    pageEditorPath = '';
+    pageEditorDiscardArmed = false;
+    if (pageEditorStatusTimer) {
+      clearTimeout(pageEditorStatusTimer);
+      pageEditorStatusTimer = null;
+    }
+    document.body.classList.remove('page-editor-open');
+    updatePageEditorStatus();
+  }
+
+  // 取消 / ✕ / Esc 的唯一入口：**有未保存修改时不直接丢**，第一次只「武装」丢弃，
+  // 第二次才真的关。不用 window.confirm —— 整篇内容的系统模态框打断感太强，
+  // 而且项目里其它地方都靠 toast + 再点一次（与「删除靠撤销栈兜底」的取舍一致）。
+  function requestClosePageEditor() {
+    if (!isPageEditorOpen()) return;
+    const dirty = isPageEditorDirty();
+    if (dirty && !pageEditorDiscardArmed) {
+      pageEditorDiscardArmed = true;
+      updatePageEditorStatus();
+      toast('有未保存的修改：再点一次「取消」或再按一次 Esc 放弃修改');
+      return;
+    }
+    closePageEditorNow();
+  }
+
+  function savePageEditor() {
+    if (!isPageEditorOpen()) return;
+    const textarea = document.getElementById('page-editor-textarea');
+    if (!textarea) return;
+    // 文档已经换过了：弹层里是上一篇的内容，写盘会按 state.currentPath 落到**新文件**上
+    // （把 A 的内容覆盖进 B）。这种情况一律放弃保存，并说明内容属于谁。
+    if ((state.currentPath || '') !== pageEditorPath) {
+      const owner = pageEditorPath ? String(pageEditorPath).split('/').pop() : '上一份文档';
+      closePageEditorNow();
+      toast('文档已切换：整页编辑的内容属于「' + owner + '」，已放弃本次保存');
+      return;
+    }
+    const newText = textarea.value.replace(/\r\n/g, '\n');
+    if (newText === pageEditorOriginal) {
+      closePageEditorNow();
+      toast('内容未修改');
+      return;
+    }
+    // 先记下要保存的内容，再关弹层：applySourceChange 会重渲染正文并 toast 保存去向
+    closePageEditorNow();
+    applySourceChange(newText);
+  }
+
+  // 「点编辑」的唯一分发点。target 为右键命中的块元素（可能为 null）。
+  function startEditForTarget(target) {
+    if (state.currentText == null) {
+      toast('请先打开一个文档');
+      return;
+    }
+    if (normalizeEditMode(state.settings.editMode) === 'page') {
+      openPageEditor();
+      return;
+    }
+    if (!target) {
+      // 分块编辑但拿不到块目标：退回整页编辑，好过「点了没反应」（用户确实想改内容）
+      openPageEditor();
+      return;
+    }
+    if (target.tagName === 'PRE') {
+      if (target.hasAttribute('data-code-file')) startEditCodeFile();
+      else startEditCodeBlock(target);
+    } else if (target.tagName === 'TABLE' || target.tagName === 'TD' || target.tagName === 'TH') {
+      const tbl = target.tagName === 'TABLE' ? target : target.closest('table');
+      if (tbl) startEditTable(tbl);
+      else startEditTextElement(target);
+    } else {
+      startEditTextElement(target);
+    }
+  }
+
   // ---------- 选中文字着色（<font color>，代码块除外） ----------
   // 把渲染后 DOM 中的文字选区映射回源文件位置，插入 <font color='...'> 标签。
   // 原理：渲染元素带 data-source-line（表格单元格额外带 data-col），

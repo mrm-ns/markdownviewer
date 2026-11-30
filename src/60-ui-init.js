@@ -74,7 +74,87 @@
     bindContentJumpEvents();
     // 工具栏 / 侧栏的快捷交互（一键深色、侧栏拖宽）
     bindQuickToggleEvents();
+    // 整页编辑弹层（v1.1.26）：保存 / 取消 / Ctrl+S / Tab 缩进
+    bindPageEditorEvents();
     bindGlobalEvents();
+  }
+
+  // 整页编辑弹层的事件绑定（v1.1.26）。只在启动时绑一次 ——
+  // 弹层是 index.html 里的**常驻节点**（不像分块编辑框那样每次编辑都新建一个），
+  // 所以不能写在 openPageEditor() 里，否则每开一次就多叠一套监听。
+  function bindPageEditorEvents() {
+    const overlay = document.getElementById('page-editor');
+    const textarea = document.getElementById('page-editor-textarea');
+    const saveBtn = document.getElementById('btn-page-editor-save');
+    const cancelBtn = document.getElementById('btn-page-editor-cancel');
+    const closeBtn = document.getElementById('btn-page-editor-close');
+    if (saveBtn) saveBtn.addEventListener('click', savePageEditor);
+    if (cancelBtn) cancelBtn.addEventListener('click', requestClosePageEditor);
+    if (closeBtn) closeBtn.addEventListener('click', requestClosePageEditor);
+    // 点遮罩空白处关闭：判 event.target === overlay，点弹层内部不关（与图片弹层同口径）
+    if (overlay) {
+      overlay.addEventListener('mousedown', function (e) {
+        if (e.target === overlay) requestClosePageEditor();
+      });
+    }
+    if (!textarea) return;
+
+    textarea.addEventListener('input', function () {
+      // 一旦继续输入，「放弃修改」的武装状态复位：避免「刚确认丢弃 → 又改了两行 → 一按 Esc 就丢」
+      pageEditorDiscardArmed = false;
+      // 状态行要数行数与字符数（O(n)）：十万行级别的文档每按一键都全篇扫会掉帧，
+      // 这里只防抖状态刷新；「是否脏」本身是 O(n) 比较，同样受益。
+      if (pageEditorStatusTimer) clearTimeout(pageEditorStatusTimer);
+      pageEditorStatusTimer = setTimeout(function () {
+        pageEditorStatusTimer = null;
+        updatePageEditorStatus();
+      }, 150);
+    });
+    textarea.addEventListener('keydown', function (e) {
+      if (e.key === 'Tab') {
+        // 整页编辑是在写源码：Tab 必须缩进，不能跳走焦点
+        e.preventDefault();
+        // Tab 是直接改 value，**不会触发 input 事件** —— 武装状态必须在这里也复位，
+        // 否则「确认放弃 → 按一次 Tab 又改了内容 → 再按一次 Esc」会把改动静默丢掉。
+        pageEditorDiscardArmed = false;
+        const res = pageEditorIndentSelection(
+          textarea.value, textarea.selectionStart, textarea.selectionEnd, !!e.shiftKey
+        );
+        textarea.value = res.text;
+        try {
+          textarea.setSelectionRange(res.start, res.end);
+        } catch (err) {
+          // 忽略：不支持选区操作的环境不影响文本本身
+        }
+        updatePageEditorStatus();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        savePageEditor();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        requestClosePageEditor();
+      }
+    });
+    // document 级兜底（只在弹层打开时生效）：焦点落在「保存 / 取消 / ✕」按钮上时，
+    // textarea 上的 keydown 收不到事件 —— Ctrl+S 仍要能保存，Esc 仍要能取消。
+    document.addEventListener('keydown', function (e) {
+      if (!isPageEditorOpen()) return;
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        savePageEditor();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        requestClosePageEditor();
+      }
+    });
   }
 
   // 工具栏 / 侧栏快捷交互（v1.1.25）：一键深色 + 侧栏宽度拖拽。
@@ -498,6 +578,8 @@
       }
       document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') {
+          // 整页编辑弹层在最上层：一次 Esc 只关它（stopPropagation 挡不住同一节点上的兄弟监听，得显式让位）
+          if (isPageEditorOpen()) return;
           var modal = document.getElementById('pdf-preview-modal');
           // 一次 Esc 只关最上面那一层：PDF 弹层优先，其次图片放大层
           if (modal && !modal.hidden) {
@@ -624,6 +706,22 @@
           state.settings.readingWidth = normalizeReadingWidth(this.value);
           applySettings();
           saveSettings();
+        });
+      }
+
+      // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑。
+      // 纯行为开关：不重渲染、不需要 applySettings —— 判定发生在「点编辑」的那一刻
+      //（见 startEditForTarget），同时右键菜单的「编辑」文案会跟着变。
+      const editModeSelect = document.getElementById('edit-mode-select');
+      if (editModeSelect) {
+        editModeSelect.addEventListener('change', function () {
+          state.settings.editMode = normalizeEditMode(this.value);
+          saveSettings();
+          // 回填一次，保证下拉显示的一定是「校验后」的值（非法值回落 block）
+          renderSettingsEditor();
+          toast(state.settings.editMode === 'page'
+            ? '编辑模式：整页编辑（点「编辑」弹整篇源码，Ctrl+S 保存）'
+            : '编辑模式：分块编辑（点哪块改哪块）');
         });
       }
 
@@ -982,12 +1080,15 @@
         // opts.hasBlockTarget: 是否有「块」目标（决定「复制 / 更改类型 / 编辑」是否渲染）
         // opts.canDelete:      是否允许删除（与 hasBlockTarget 分开：代码文件有块可编辑，
         //                      但没有「块的行范围」语义，所以不能整体删除）
+        // opts.editLabel:      「编辑」项的文案（'page' 模式下传「✏️ 编辑整页」，
+        //                      让用户一眼看出当前点下去会打开整页编辑弹层；默认「✏️ 编辑」）
         function buildContentCtxMenuHtml(opts) {
           const o = opts || {};
           const blockHtml = o.hasBlockTarget
             ? '<button id="ctx-content-copy" class="context-menu-item">📋 复制</button>' +
               (o.isCodeBlock ? '<button id="ctx-content-lang" class="context-menu-item">🏷️ 更改类型</button>' : '') +
-              '<button id="ctx-content-edit" class="context-menu-item">✏️ 编辑</button>'
+              '<button id="ctx-content-edit" class="context-menu-item">' +
+                escapeHtml(o.editLabel || '✏️ 编辑') + '</button>'
             : '';
           // 删除是不可逆观感的危险操作：单独放到菜单最下方并用分隔线隔开，减少误点。
           // 空白处右键（无块目标）没有块可删，不渲染；整份代码文件也不提供（见 showContentCtxMenu 的传参）。
@@ -1213,7 +1314,9 @@
             isCodeBlock: isCodeBlock,
             indentMode: indentMode,
             canIndent: !!(indentAvail && indentAvail.canIndent),
-            canOutdent: !!(indentAvail && indentAvail.canOutdent)
+            canOutdent: !!(indentAvail && indentAvail.canOutdent),
+            // 文案跟随编辑模式：整页编辑模式下写成「✏️ 编辑整页」，用户点之前就知道会打开整篇
+            editLabel: editMenuLabel()
           });
           // 没有任何可选项时（如代码文件的留白区：既无正文块可插，也不允许插 Markdown）不弹空菜单
           if (!built.hasAny) return;
@@ -1318,15 +1421,9 @@
             } else if (langBtn) {
               if (target.tagName === 'PRE') changeCodeBlockType(target);
             } else if (editBtn) {
-              if (target.tagName === 'PRE') {
-                if (target.hasAttribute('data-code-file')) startEditCodeFile();
-                else startEditCodeBlock(target);
-              } else if (target.tagName === 'TABLE' || target.tagName === 'TD' || target.tagName === 'TH') {
-                const tbl = target.tagName === 'TABLE' ? target : target.closest('table');
-                if (tbl) startEditTable(tbl); else startEditTextElement(target);
-              } else {
-                startEditTextElement(target);
-              }
+              // 编辑面由「设置 → 编辑模式」决定（分块 / 整页），分发逻辑只有一处：
+              // startEditForTarget()（见 30-core-fence.js）。这里不要再各写一份 if。
+              startEditForTarget(target);
             }
           });
 
@@ -1444,15 +1541,8 @@
               copyTextToClipboard(target.textContent || '');
             }
           } else if (editBtn) {
-            if (target.tagName === 'PRE') {
-              if (target.hasAttribute('data-code-file')) startEditCodeFile();
-              else startEditCodeBlock(target);
-            } else if (target.tagName === 'TABLE' || target.tagName === 'TD' || target.tagName === 'TH') {
-              const tbl = target.tagName === 'TABLE' ? target : target.closest('table');
-              if (tbl) startEditTable(tbl); else startEditTextElement(target);
-            } else {
-              startEditTextElement(target);
-            }
+            // 与动态菜单同一分发点（静态菜单是兜底路径，行为必须一致）
+            startEditForTarget(target);
           }
         });
       }
@@ -1491,6 +1581,15 @@
       var undoBtn = document.getElementById('btn-undo-edit');
       if (undoBtn) {
         undoBtn.addEventListener('click', undoLastEdit);
+      }
+
+      // 整页编辑按钮（v1.1.26）：不管「设置 → 编辑模式」选的是哪一种，
+      // 这个按钮都直接打开整页源码编辑弹层（用户的显式意图，不再二次判断模式）。
+      var fullPageBtn = document.getElementById('btn-fullpage-edit');
+      if (fullPageBtn) {
+        fullPageBtn.addEventListener('click', function () {
+          openPageEditor();
+        });
       }
 
       // 导出下拉菜单
@@ -1828,6 +1927,8 @@
 
     // 快捷键
     document.addEventListener('keydown', function (e) {
+      // 整页编辑弹层在最上层：一次 Esc 只关它（同一节点上的兄弟监听挡不住，只能各自显式让位）
+      if (e.key === 'Escape' && isPageEditorOpen()) return;
       if (e.key === 'Escape') { closeDrawer(); closeSettingsDrawer(); }
       if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
         e.preventDefault();
@@ -1864,7 +1965,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.25)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.26)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

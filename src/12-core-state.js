@@ -46,7 +46,12 @@
       // 再打开目标文档（见 openInternalLinkNewTab / openRequestedFileFromUrl）。
       // 因此只在「默认目录会话」下可用：临时打开的文件夹在新标签页里不存在。
       // 默认 false = 保持历史行为（应用内跳转）。
-      openInternalLinksInNewTab: false
+      openInternalLinksInNewTab: false,
+      // 编辑模式（v1.1.26）：'block' = 分块编辑（点「编辑」只改那一块，历史行为，默认）；
+      // 'page'  = 整页编辑（点「编辑」弹出整篇源码的编辑弹层，适合大范围改写 / 通篇替换）。
+      // 它只决定「点编辑时打开哪个编辑面」：复制 / 缩进 / 插入 / 删除等右键项不受影响。
+      // 默认 'block' —— 老 localStorage 里没有这个字段时不能悄悄改变既有交互。
+      editMode: 'block'
     },
     imageMap: {},       // path -> objectURL，用于相对路径图片
     dirHandle: null,    // File System Access API 的当前目录句柄
