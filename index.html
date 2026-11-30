@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.26">
+  <link rel="stylesheet" href="css/style.css?v=1.1.27">
 
   
   
@@ -363,6 +363,15 @@
   <div id="image-lightbox" class="image-lightbox" hidden>
     <button id="image-lightbox-close" class="image-lightbox-close" aria-label="关闭">✕</button>
     <img id="image-lightbox-img" class="image-lightbox-img" alt="">
+    <!-- 缩放工具条（v1.1.27）：滚轮/键盘也能缩放，按钮是给触控板与鼠标用户的显式入口 -->
+    <div class="image-lightbox-toolbar">
+      <button id="image-lightbox-zoom-out" class="image-lightbox-btn" title="缩小（-）" aria-label="缩小">−</button>
+      <span id="image-lightbox-zoom-label" class="image-lightbox-zoom-label">100%</span>
+      <button id="image-lightbox-zoom-in" class="image-lightbox-btn" title="放大（+ / 滚轮）" aria-label="放大">＋</button>
+      <button id="image-lightbox-fit" class="image-lightbox-btn" title="适应窗口（0）">适应</button>
+      <button id="image-lightbox-actual" class="image-lightbox-btn" title="原始大小 1:1（1）">1:1</button>
+      <span class="image-lightbox-hint">滚轮缩放 · 拖动平移 · 双击切换适应/原始</span>
+    </div>
   </div>
 
 
@@ -399,6 +408,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.26"></script>
+  <script src="app.js?v=1.1.27"></script>
 </body>
 </html>

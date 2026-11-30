@@ -576,6 +576,44 @@
       if (imageLightboxCloseBtn) {
         imageLightboxCloseBtn.addEventListener('click', closeImageLightbox);
       }
+
+      // 图片缩放（v1.1.27）：滚轮以光标为锚点 / 拖动平移 / 工具条按钮 / 双击切换适应与原始大小。
+      // 状态与位移计算全在 50-ui-theme.js（setImageLightboxZoom 等），这里只做事件转接。
+      if (imageLightbox) {
+        imageLightbox.addEventListener('wheel', function (event) {
+          if (imageLightbox.hidden) return;
+          event.preventDefault(); // 阻止滚轮穿透到正文（正文正是靠滚轮滚动的）
+          var rect = imageLightbox.getBoundingClientRect();
+          var cx = event.clientX - (rect.left + rect.width / 2);
+          var cy = event.clientY - (rect.top + rect.height / 2);
+          zoomImageLightboxBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, cx, cy);
+        }, { passive: false });
+      }
+      var imageLightboxImg = document.getElementById('image-lightbox-img');
+      if (imageLightboxImg) {
+        imageLightboxImg.addEventListener('mousedown', beginImageLightboxDrag);
+        imageLightboxImg.addEventListener('dblclick', function () {
+          if (!imageLightbox || imageLightbox.hidden) return;
+          if (imageLightboxZoom > 1.0001) resetImageLightboxZoom();
+          else showImageLightboxActualSize();
+        });
+      }
+      // 拖动时鼠标会移出图片、甚至移出视口，所以 move/up 必须挂在 document 上（处理函数自己判空）
+      document.addEventListener('mousemove', moveImageLightboxDrag);
+      document.addEventListener('mouseup', endImageLightboxDrag);
+      var imageLightboxZoomOut = document.getElementById('image-lightbox-zoom-out');
+      if (imageLightboxZoomOut) {
+        imageLightboxZoomOut.addEventListener('click', function () { zoomImageLightboxBy(1 / 1.25); });
+      }
+      var imageLightboxZoomIn = document.getElementById('image-lightbox-zoom-in');
+      if (imageLightboxZoomIn) {
+        imageLightboxZoomIn.addEventListener('click', function () { zoomImageLightboxBy(1.25); });
+      }
+      var imageLightboxFitBtn = document.getElementById('image-lightbox-fit');
+      if (imageLightboxFitBtn) imageLightboxFitBtn.addEventListener('click', resetImageLightboxZoom);
+      var imageLightboxActualBtn = document.getElementById('image-lightbox-actual');
+      if (imageLightboxActualBtn) imageLightboxActualBtn.addEventListener('click', showImageLightboxActualSize);
+
       document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') {
           // 整页编辑弹层在最上层：一次 Esc 只关它（stopPropagation 挡不住同一节点上的兄弟监听，得显式让位）
@@ -588,6 +626,25 @@
           }
           var lightbox = document.getElementById('image-lightbox');
           if (lightbox && !lightbox.hidden) closeImageLightbox();
+          return;
+        }
+        // 图片预览的缩放快捷键：只在弹层打开时生效，且不抢 Ctrl/Alt/Cmd 组合键
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+        if (isPageEditorOpen()) return;
+        var zoomBox = document.getElementById('image-lightbox');
+        if (!zoomBox || zoomBox.hidden) return;
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault();
+          zoomImageLightboxBy(1.25);
+        } else if (event.key === '-' || event.key === '_') {
+          event.preventDefault();
+          zoomImageLightboxBy(1 / 1.25);
+        } else if (event.key === '0') {
+          event.preventDefault();
+          resetImageLightboxZoom();
+        } else if (event.key === '1') {
+          event.preventDefault();
+          showImageLightboxActualSize();
         }
       });
 
@@ -1965,7 +2022,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.26)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.27)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

@@ -226,25 +226,21 @@ PDF 主题 = **配色** + **版式**，两者**并列但分开存储**（不要�
 
 **判据与规则已并入 §6.20 的 `resolveInsertAnchor()`**（那里是唯一的锚点决策点），这里只留两条不能丢的理由：
 
-- 围栏内部插入的文本会**变成代码的一部分**；插入的是**围栏代码块**时更严重：新围栏的开启行会被当成
-  外层块的**内容**，外层结束围栏转而开启新块并吞到文末 —— 即「代码块被截断」。
-  实测 `# 标题 / ```bash / echo old / ``` / 结尾`，落在代码内容行上「下方插入代码块」：
-  旧行为解析成 `bash "echo old\n```json\n{}"` + 未闭合块 `"\n结尾"`；吸附到块边界后是两个完好块。
+- 围栏内部插入的文本会**变成代码的一部分**；插入**围栏代码块**更严重：新围栏的开启行被当成外层块**内容**，外层结束围栏转而开启新块并吞到文末（即「代码块被截断」）。
 - 判定必须**从文件头顺序扫描配对**（开围栏 → 其后第一个「裸围栏」为结束围栏，与渲染器一致）：
   反向找「最近的围栏行」会把**结束围栏之后的正文**误判成在块内。
 
 ### 6.6 图片放大必须走页面内弹层
 
 单击正文图片 → `openImageLightbox(src)` 弹出 `#image-lightbox` 全屏遮罩（关闭三条路径：点遮罩空白处 / `Esc` / 点 `✕`）。
-**不要改回 `window.open`**：浏览器只禁止**顶层导航**到 `file://`，不禁止页面内 `<img>` 加载本地图片 ——
-所以直接用 `index.html` 打开时 `window.open(本地图片)` 会被拒，**页面内 `<img>` 反而正常显示**，改弹层顺手修掉了这个问题。
+**不要改回 `window.open`**：浏览器只禁止**顶层导航**到 `file://`，不禁止页面内 `<img>` 加载本地图片 —— 所以 `index.html` 直接打开时 `window.open(本地图片)` 被拒，页面内 `<img>` 反而正常。
 
-- **幂等很重要**：`closeImageLightbox` 开头判 `box.hidden` 直接返回（`Esc`、点遮罩、点 `✕` 可能重复触发，
-  `✕` 的 click 会冒泡到遮罩）。
-- 关闭时**必须 `removeAttribute('src')`**（否则大图一直挂在 DOM 上），并 `document.body.classList.remove('lightbox-open')`
-  （该类负责 `overflow: hidden` 锁背景滚动）。
-- 点遮罩关闭要判 `event.target === lightbox`（**点图片本身不关**）；`Esc` 处理里**PDF 弹层优先并 `return`**，保证一次只关最上面那层。
+- **幂等**：`closeImageLightbox` 开头判 `box.hidden` 直接返回（`Esc`/点遮罩/点 `✕` 会重复触发，`✕` 的 click 会冒泡到遮罩）。
+- 关闭时**必须 `removeAttribute('src')`**（否则大图挂在 DOM 上），并移除 `body` 的 `lightbox-open`（该类锁背景滚动）。
+- 点遮罩关闭判 `event.target === lightbox`（点图片不关）；`Esc` 里**PDF 弹层优先并 `return`**，一次只关最上面那层。
 - **被 `<a>` 包裹的图片仍优先跟随链接**（`img.closest('a')` 提前 return），与 GFM/GitHub 一致。
+
+**缩放（v1.1.27）**：状态与位移全在 `src/50-ui-theme.js` 的 IMAGE_LIGHTBOX 段（`imageLightboxZoom/PanX/PanY`、`imageLightboxFitScale`、`setImageLightboxZoom`、`zoomImageLightboxBy`、`resetImageLightboxZoom`、`showImageLightboxActualSize`、`begin/move/endImageLightboxDrag`），`bindContentJumpEvents` 只转接事件（wheel、mousedown、document 级 mousemove/mouseup、工具条按钮、键盘 `+ - 0 1`）。四条不能改的：①`zoom` 是**相对「适应窗口」的倍率**，标签显示的是**相对原图**比例（`fitScale × zoom`），1:1 = `zoom = 1/fitScale`，两个口径别混；②`imageLightboxFitScale` 必须从 rect 宽**除掉当前 zoom**（rect 已含 transform）；③锚点缩放反算 `pan = c − (c − pan) × ratio`，`zoom ≤ 1` 一律强制居中，否则图往中心跑；④拖动只在 `zoom > 1` 时开始、`mousemove/mouseup` 挂 **document**（鼠标会移出图片与视口）、拖动中加 `.is-dragging` 关掉 `transition`（否则跟手有拖影）。`refreshImageLightboxZoomLabel()` 是 transform 与百分比标签的**唯一刷新点**。
 
 ### 6.7 删除：连带吃「列表项之间的空行」，绝不吃「段落之间的空行」
 
@@ -391,16 +387,13 @@ function bindEvents() {
 `restoreDefaultDirectory`（启动时自动恢复）有同样的两类问题，也已修；且「授权成功但目录为空」时也要回退快照。
 「确实存过句柄但没拿到授权」才提示重新授权（`hadHandle`），从未设置过的用户不该被打扰。
 
-自检：在桩环境下**真实执行**这两个函数（不要只做字符串断言），断言 6 种场景的最终动作 ——
-无句柄+无快照 → 提示「还没有设置默认目录」；无句柄+有快照 → 从快照打开；句柄已授权 → 用句柄打开；
-授权抛异常/被拒+有快照 → **回退快照**；授权成功但目录为空 → **回退快照**。
+自检：桩环境下**真实执行**这两个函数（不要只做字符串断言），断言 6 种场景：无句柄+无快照→提示未设置；无句柄+有快照→快照打开；已授权→句柄打开；被拒/抛异常+有快照→**回退快照**；授权成功但目录空→**回退快照**。
 
 ### 6.12 `--checkall` 的差异放行：逐行白名单 + 函数区间
 
 `--checkall` 用逐行白名单（`KNOWN_FIXED`）放行有意修改；**整段重写**函数时差异会膨胀到几十行，逐行登记既啰嗦又失去审计意义 → 用 `REWRITTEN_FUNCS` 按**函数区间**放行，并单独打印 `ℹ 整函数重写：N 行（函数名）`。
 
-**实现要点**：判定差异行是否落在区间内，必须用该行在**原始基线里**的下标（`srcIdx`），
-**不能**在拼接产物里按内容反查 —— `} else {`、空行这类重复内容在全文出现多次，按内容反查会定位到错误的函数。
+**实现要点**：判定差异行是否落在区间内，必须用该行在**原始基线里**的下标（`srcIdx`），**不能**在拼接产物里按内容反查（`} else {`、空行这类重复内容出现多次，会定位到错误的函数）。
 
 ### 6.13 嵌套辅助函数必须提到 IIFE 顶层
 
@@ -489,13 +482,7 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 13mm 图 + 2mm 右边距 + 3mm 间隙需要 18mm 带宽，写死会让 `marginH < 15mm` 时 logo **盖住正文首行右端**。
 规则：`min(13, marginH − 5)`，`< 4mm` 就不印；`buildPdfCss` 与 `buildPdfDocumentHtml` **共用同一判据**（各写一份必然走偏）。
 
-**开关（v1.1.18）**：版式字段 `pdfLayout.watermark`，即「PDF 主题 → 版式」里的「右上角水印 logo」复选框，**默认 true**
-（老 `localStorage` 没这个键 → normalize 取默认，升级后水印不会莫名消失）。它是**唯一的开关点**：
-关掉时 `pdfLogoWidthMm()` 返回 0，于是 `pdfLogoVerticalPlan` / `@page :first` / `body` 的 padding-top / logo 节点
-**一起消失**，版面回到与「从来没有水印」完全一致、不留 16mm 空带。实测（无头 Edge）：开/关两态
-**首页正文基线都是 35.98mm、页数相同**，只差 logo 有无。加同类开关只需往 `PDF_LAYOUT_DEFS` 加一条
-`['键', '标签', 'bool']` —— 编辑器渲染与配置读写都自动适配（`normalizePdfLayout` 认 `true/false`、
-`'true'/'false'/'on'/'off'`、`1/0`，认不出的值保留默认）。
+**开关（v1.1.18）**：版式字段 `pdfLayout.watermark`（「PDF 主题 → 版式」的「右上角水印 logo」复选框），**默认 true**（老 `localStorage` 没这个键 → normalize 取默认，升级后水印不会莫名消失）。它是**唯一开关点**：关掉时 `pdfLogoWidthMm()` 返回 0，`pdfLogoVerticalPlan` / `@page :first` / `body` padding-top / logo 节点**一起消失**，版面与「从来没有水印」完全一致、不留空带（实测开/关两态首页正文基线都是 35.98mm、页数相同）。加同类开关只需往 `PDF_LAYOUT_DEFS` 加一条 `[键, 标签, bool]`，编辑器与读写自动适配（认 `true/false`、`'true'/'false'/'on'/'off'`、`1/0`，认不出保留默认）。
 
 | `marginH` | ≥18mm | 15mm | 10mm | ≤8mm |
 |---|---|---|---|---|
@@ -510,7 +497,7 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 4. **logo 必须内联成 data URL**：导出时 HTML 写到临时文件、以 `file://` 打开，相对路径取不到（与正文图片同理，走 `loadPdfLogo`）。
 5. **必须优雅降级**：`file://` 下 `fetch` 被拦截 → 读不到就**不印水印**（回调 `null`），绝不抛错或阻断导出；
    放不下（宽 < 4mm）时走同一条路径，且**连同 `@page :first` 一起不出**，版面回到与「从来没有水印」完全一致。
-6. 素材：只用 `hutao-logo-300.jpg`（300×300，base64 34KB）；原图 `hutao.jpg`（base64 169KB）只在小图缺失时回退 + `downscaleLogoBlob`（不是死代码）。**改素材时两个文件都要更新**，小图用系统工具重生成（PowerShell + System.Drawing），不引入构建步骤。
+6. 素材：只用 `hutao-logo-300.jpg`（300×300，base64 34KB）；原图 `hutao.jpg`（base64 169KB）只在小图缺失时回退 + `downscaleLogoBlob`（不是死代码）。**改素材时两个文件都要更新**，小图用系统工具重生成，不引入构建步骤。
 7. **三处调用点都要带 logo**（`exportCurrentPdf`、`refreshPdfPreview`、`generatePdfPreview`），否则会出现「预览没有、导出才有」。
 
 
@@ -525,11 +512,10 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 | **logo** | `<w> 0 0 <h> <x> <y> cm … Do`；空间 y 已翻转，**`y` 是图片下边**、`x` 是左边 |
 
 **「正文宽度必须等于历史值」是判断页边距有没有算两遍的唯一可靠标准**：A4 + 18mm → `[18mm, 192mm]`、宽 **174mm**。
-（v1.1.06 把整个页边距同时写进 `@page` 和 `body padding` → 宽从 174mm 缩到 **138mm**。
-**永远不要给 body 加「整页边距」的 padding**。）同类验证思路：渲染两份（带/不带 logo）逐像素相减可得 logo 包围盒。
+（**永远不要给 body 加「整页边距」的 padding**。）同类验证思路：渲染两份（带/不带 logo）逐像素相减可得 logo 包围盒。
 
 **PDF 引擎：用系统自带的 Edge / Chrome，不要用 Prince（v1.1.03 起）**：Prince 免费授权会在右上角**强制盖 "Prince" 水印**，
-二进制自己添加，**没有任何参数或 CSS 能去掉**；Edge 在 Win10/11 自带、零安装、无水印。改 `serve.py` 时的四个坑：
+二进制自己添加，**没有任何参数或 CSS 能去掉**；Edge 在 Win10/11 自带、无水印。改 `serve.py` 时的四个坑：
 
 | 坑 | 后果 | 处理 |
 |---|---|---|
@@ -548,20 +534,15 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 按**文字内容**搜源码要求「全文唯一命中」，**同一行里出现两次的同一个词就没法上色**；改用**选区在 DOM 里的字符偏移**反推源码位置，位置天然唯一：
 
 1. `collectVisibleText(block)` 收集块内可见字符，记住每个字符属于哪个文本节点、节点内偏移；
-2. `domPointToIndex(...)` 把选区起点/终点换算成块内字符序号 —— **终点偏移指向「最后一个字符之后」、超出节点文字长度，
-   必须单独处理**（返回「末字符下标 + 1」），否则「选区结尾正好落在节点末尾」（如整段加粗）映射失败；
-3. `buildDomToSourceMap(line)` 把源码行逐字映射回下标，**跳过不产生可见文字的片段**：
-   `**`/`__`/`~~`/`*`/`_`/反引号（markdown 标记）、`<font>`/`</font>`（上色自己插入的）、`<br>`（段内换行）。
+2. `domPointToIndex(...)` 换算成块内字符序号 —— 终点偏移指向「最后一个字符之后」、超出节点文字长度，**必须单独处理**（返回「末字符下标 + 1」），否则整段加粗这类「结尾落在节点末尾」的选区映射失败；
+3. `buildDomToSourceMap(line)` 逐字映射回下标，**跳过不产生可见文字的片段**：`**`/`__`/`~~`/`*`/`_`/反引号、`<font>`/`</font>`、`<br>`。
 
 三者串起来即：DOM 字符序号 → 源码行内下标 → 加行首偏移 = 全文位置。
 **行首块标记要先剥掉**（列表项 `- `、引用 `> `、有序列表 `1. `、标题 `# `，它们在 DOM 里不产生文字），否则整行错位。
 
-**为什么保留旧的搜索逻辑**：`locateBySelectionOffset` 只在选区完整落在单个 `[data-source-line]` 块内时才可靠；
-横跨多块或特殊结构（表格单元格、嵌套列表）时映射不成立，此时回落到内容搜索。
-**调用顺序不能反** —— 先位置、后内容。
+**为什么保留旧的搜索逻辑**：`locateBySelectionOffset` 只在选区完整落在单个 `[data-source-line]` 块内才可靠；横跨多块或特殊结构（表格单元格、嵌套列表）时映射不成立，回落内容搜索。**调用顺序不能反** —— 先位置、后内容。
 
-验证：纯逻辑，可从 `src/30-core-fence.js` 抠出相关函数 + 最小 DOM 桩
-（`{nodeType, nodeValue, childNodes, getAttribute}`）直接跑映射断言，不必开浏览器。
+验证：纯逻辑，从 `src/30-core-fence.js` 抠出相关函数 + 最小 DOM 桩（`{nodeType, nodeValue, childNodes, getAttribute}`）跑映射断言，不必开浏览器。
 
 ### 6.18 高亮规则的 `\s` 会跨行吞掉下一行；DOM 重建必须就地恢复滚动
 
@@ -586,11 +567,7 @@ server ntp1.aliyun.com iburst
 `renderMarkdown()` 用 `container.innerHTML = …` 整体重建正文，滚动容器 `.content` 的 `scrollTop`
 随之**归零**。`applySourceChange()` 是所有编辑 / 删除 / 缩进的统一出口，现已在其内部
 跨渲染**同步**保存并恢复（`captureContentScroll()` / `restoreContentScroll()`）。
-不要退回「调用方事后 `setTimeout` 拉回来」——那是**先跳走、下一帧再拉回**，闪屏肉眼可见。
-另注意：编辑框「内容未变」的取消路径若直接调 `renderMarkdown()`（绕过 `applySourceChange()`），
-同样会闪，也要包一层捕获 / 恢复。
-调用方原有的 `setTimeout + scrollToSourceLine` **要保留**：它负责把新插入 / 刚缩进的块滚进视野，
-与「保持原位」是两件事。
+不要退回「调用方事后 `setTimeout` 拉回来」（先跳走、下一帧再拉回，闪屏可见）；「内容未变」的取消路径若直接调 `renderMarkdown()`（绕过 `applySourceChange()`）同样会闪。调用方原有的 `setTimeout + scrollToSourceLine` **要保留**：它负责把新插入/刚缩进的块滚进视野，与「保持原位」是两件事。
 
 ### 6.19 导出：图片必须按「页面当前渲染尺寸」固化，不能只靠 `max-width: 100%`
 
@@ -665,19 +642,12 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 全文搜索结果按**目录归类**成树：目录 → 文件 → 命中行（`buildSearchDirTree` / `renderSearchResults`）。
 三个要点：
 
-1. **目录节点 `path` 统一带结尾斜杠**（根为 `''`），它就是展开状态的 key。
-   不带斜杠会让 `a/` 与 `a` 两种写法产生两个 key，收起状态记不回来。
-2. **状态存「收起」而非「展开」**（`state.searchCollapsedDirs`）：目录**默认展开** ——
-   用户要的是「结果按目录归类」，目录头一出现就把结果藏起来会让人以为没搜到。
-   存反面的好处是新搜索（Set 为空）自然落到全部展开，不需要额外初始化。
-   文件组沿用原来的 `searchExpandedFiles`（存展开，默认收起），两者方向相反，改的时候别抄错。
-3. **根目录不画头**，直接铺开它的子目录与文件（工作区根下通常就有文件，多套一层「/」没意义）；
-   同级目录按 `localeCompare('zh-CN')` 排序保证顺序稳定，文件保持结果原序（用户更关心命中先后）。
+1. **目录节点 `path` 统一带结尾斜杠**（根为 `''`）—— 它就是展开状态的 key，不带斜杠会让 `a/` 与 `a` 变成两个 key、收起状态记不回来。
+2. **状态存「收起」而非「展开」**（`state.searchCollapsedDirs`）：目录**默认展开**（一出现就把结果藏起来会让人以为没搜到），且新搜索 Set 为空自然全展开；文件组沿用 `searchExpandedFiles`（存展开、默认收起），方向相反别抄错。
+3. **根目录不画头**，直接铺它的子目录与文件；同级目录按 `localeCompare('zh-CN')` 排序，文件保持结果原序。
 
-`countSearchDirHits` 递归统计子树命中数，显示在目录头上 —— 收起时也能看出这一支有多少结果。
-目录头点击只改 `style.display` / 箭头并写回 state（结果每次整块重建 `innerHTML`，不存 state 就丢）。
-纯逻辑可测：从 `src/24-core-files.js` 抽 `buildSearchDirTree` + `countSearchDirHits`，
-断言嵌套层级、同级排序、命中数汇总、根层文件不下沉、空结果不报错。
+`countSearchDirHits` 递归统计子树命中数显示在目录头上（收起时也能看出这一支有多少结果）；目录头点击只改 `style.display`/箭头并写回 state（结果每次整块重建 `innerHTML`，不存 state 就丢）。
+纯逻辑可测：从 `src/24-core-files.js` 抽 `buildSearchDirTree` + `countSearchDirHits`，断言嵌套层级、同级排序、命中数汇总、根层文件不下沉、空结果不报错。
 
 ### 6.23 阅读现场：三个 localStorage 键 + 三个 CSS 变量（v1.1.25）
 
@@ -689,21 +659,11 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 | `markdown-viewer-sidebar-width` | 200–560 整数（默认 300） | 拖动松手 |
 | `markdown-viewer-expanded-folders` | 展开目录路径数组（上限 500） | 每次点开/收起目录 |
 
-**启动恢复顺序不能改**：`restoreDefaultDirectory()` → `openRequestedFileFromUrl()`（`?open=`）→ `restoreLastSessionDocument()`。
-后者开头 `if (readStartupOpenRequest()) return;`——`?open=` 是用户的显式意图，不能被「上次读的那篇」抢走；
-文件已不在工作区时**清掉 lastPath**（否则每次刷新都白找一遍）。
+**启动恢复顺序不能改**：`restoreDefaultDirectory()` → `openRequestedFileFromUrl()`（`?open=`）→ `restoreLastSessionDocument()`。后者开头 `if (readStartupOpenRequest()) return;` —— `?open=` 是显式意图，不能被「上次读的那篇」抢走；文件已不在工作区时**清掉 lastPath**（否则每次刷新都白找一遍）。
 
-**侧栏跟手 / 大纲跟随**：`openFile` 里先 `rememberCurrentReadingPosition()`（此时 `state.currentPath` 还是上一篇）再切文件，
-渲染后 `revealActiveFileInTree()` + `restoreReadingPositionFor(path)`。文件树只在 **active 项超出可视矩形**时才
-`scrollIntoView({block:'center'})`（无条件滚动会把用户手动滚到的位置拽走）。
-大纲高亮靠 `updateOutlineActive()`：取「标题顶边 ≤ 内容区顶 + `OUTLINE_ACTIVE_OFFSET`(96)」的**最后一个**标题下标。
-下标对齐的前提是 `renderOutline` 按正文标题出现顺序生成条目 —— **改了其中一侧的顺序，另一侧必须同步**。
-它只改 class 和 `scrollIntoView({block:'nearest'})`，**不碰正文滚动**（否则会与用户的滚动打架）。
+**侧栏跟手 / 大纲跟随**：`openFile` 里先 `rememberCurrentReadingPosition()`（此时 `currentPath` 还是上一篇）再切文件，渲染后 `revealActiveFileInTree()` + `restoreReadingPositionFor(path)`；文件树只在 **active 项超出可视矩形**时 `scrollIntoView({block:'center'})`（无条件滚动会把用户滚到的位置拽走）。大纲高亮靠 `updateOutlineActive()`：取「标题顶边 ≤ 内容区顶 + `OUTLINE_ACTIVE_OFFSET`(96)」的**最后一个**标题下标，前提是 `renderOutline` 按正文标题顺序生成条目（改一侧必须同步另一侧）；它只改 class 与 `scrollIntoView({block:'nearest'})`，**不碰正文滚动**。
 
-**两个宽度都是 CSS 变量，不要写死 px**：`--sidebar-width`（`.sidebar` 的 width）、`--md-reading-width`
-（`.markdown-body` 的 max-width，0 = 占满 → JS 写 `none`）。`normalizeReadingWidth` 必须**显式判空**：
-`Number('')` 与 `Number(null)` 都是 `0`，会被当成「占满窗口」。侧栏宽度同理（`loadSidebarWidth` 判 `raw == null || raw === ''`），
-否则没存过的用户会被夹到下限 200。
+**两个宽度都是 CSS 变量，不要写死 px**：`--sidebar-width`（`.sidebar` width）、`--md-reading-width`（`.markdown-body` max-width，0 = 占满 → JS 写 `none`）。`normalizeReadingWidth` / `loadSidebarWidth` 必须**显式判空**（`Number('')`、`Number(null)` 都是 `0`；侧栏判 `raw == null || raw === ''`），否则没存过的用户被当成 0 → 夹到下限 200。
 
 **一键深色**：`#btn-toggle-dark` → `toggleDarkMode()` 翻转 `state.theme.isDark` 后走 `applyTheme()`
 （`data-app-theme` 属性的唯一写入点仍是 `applyTheme`，不要在按钮里自己设属性）。深色是**整个应用**的变化
@@ -736,6 +696,9 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 弹层是 `index.html` 的常驻节点，事件只在 `bindPageEditorEvents()` 里绑一次，不要写进 `openPageEditor()`（会叠加监听）。
 Esc 是多层共用的键：弹层打开时其它 document 级 Esc 处理器必须 `if (isPageEditorOpen()) return;` **显式让位**
 （`stopPropagation` 挡不住同一节点上的兄弟监听，否则一次 Esc 会连抽屉一起关掉）。
+
+textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软换行**，含无空格的 URL/base64）；
+改回 `pre` 会让长行只能横向滚动 —— 软换行只影响显示，`value` 与 Tab 缩进仍按源码的行/字符处理。
 
 ## 7. 如何测试
 
@@ -772,16 +735,16 @@ python serve.py          # → http://localhost:8000
 
 `python packup.py` → `markdown-viewer-portable.zip`（发给终端用户，双击 `index.html` 即可用）。
 
-入包内容：`index.html`、`app.js`、`hutao.ico`、`hutao.jpg`、`hutao-logo-300.jpg`、`serve.py`、
+入包内容：`index.html`、`app.js`、`hutao.ico`、`hutao-logo-300.jpg`、`serve.py`、
 `start.*` / `setup-env.*` / `README.md` / `ENVIRONMENT.md` / `sample.md`，以及 `css/`、`js/`、`themes/` 三个目录；
-`src/`、`tools/`、各 .py 构建脚本与 `AGENTS.md`/`CHANGELOG.md` **故意不入包**（开发与文档用）。
+`src/`、`tools/`、各 .py 构建脚本与 `AGENTS.md`/`CHANGELOG.md` **故意不入包**（开发与文档用）；原图 `hutao.jpg` 同样不入包（登记在 `packup.py` 的 `EXCLUDED_ASSETS`）。
 
 打包前过三道校验，任何一道不过都直接不出包：
 ① `hutao.ico` 哈希 == `app.js` 的 `EXPECTED_ICON_HASH`（错了应用起不来）；② 必需文件齐全；
 ③ **运行时素材自检** —— 扫 `index.html`/`app.js`/`js/app.js`/`css/style.css` 里的相对路径素材，
 「磁盘上有、却没进清单」就报错退出。
 
-> ⚠️ ③ 是踩坑后加的：`hutao.jpg` / `hutao-logo-300.jpg` 曾被漏掉，而 `loadPdfLogo` 是**优雅降级**
+> ⚠️ ③ 是踩坑后加的：`hutao-logo-300.jpg` 曾被漏掉，而 `loadPdfLogo` 是**优雅降级**
 > （读不到就不印水印、不报错），于是便携版导出 PDF **静默没有 logo**，极难发现。
 > 新增素材（换图、加图标、加字体）不必改代码，但**必须加进 `packup.py` 的清单**，否则自检会拦下。
 

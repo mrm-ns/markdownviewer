@@ -1745,9 +1745,14 @@ body.page-editor-open .content {
   outline: none;
   resize: none;
   tab-size: 2;
-  /* 源码不折行：自动折行会让缩进层级失去参照，看不清结构（横向滚动即可） */
-  white-space: pre;
-  overflow: auto;
+  /* 长行软换行（v1.1.27，用户反馈）：源码里动辄几百字符的段落/链接行，
+     不折行就得一直横向滚动。pre-wrap = 保留源码换行与缩进、超宽时在容器内软折；
+     overflow-wrap:anywhere 保证没有空格的长串（URL、base64、长路径）也能断。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  overflow-x: hidden;
+  overflow-y: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   font-size: var(--md-code-size, 13.5px);
   line-height: 1.6;
@@ -1781,6 +1786,8 @@ body.page-editor-open .content {
   padding: 32px;
   background: rgba(0, 0, 0, 0.82);
   cursor: zoom-out;
+  /* 放大后拖动平移时，图会超出视口：裁在本层内，避免出现多余滚动条 */
+  overflow: hidden;
 }
 
 .image-lightbox[hidden] {
@@ -1793,6 +1800,10 @@ body.page-editor-open .content {
   border-radius: 6px;
   box-shadow: var(--shadow);
   cursor: default;
+  /* 缩放用 transform（不触发重排）；拖动时临时关掉过渡，否则跟手会「拖影」 */
+  transition: transform 0.12s ease-out;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .image-lightbox-close {
@@ -1814,8 +1825,65 @@ body.page-editor-open .content {
   background: rgba(255, 255, 255, 0.26);
 }
 
-/* 放大期间锁背景滚动，避免滚轮穿透到正文 */
-body.lightbox-open {
+/* 缩放工具条（v1.1.27）：固定底部居中，半透明胶囊底，浅色图片上也看得清 */
+.image-lightbox-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.image-lightbox-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 14px;
+  line-height: 1;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.image-lightbox-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.image-lightbox-zoom-label {
+  min-width: 54px;
+  text-align: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+.image-lightbox-hint {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.66);
+  white-space: nowrap;
+}
+
+/* 放大状态给「可拖动」的光标暗示（适应态没什么可拖，保持默认箭头） */
+.image-lightbox-img.is-zoomed {
+  cursor: grab;
+}
+
+.image-lightbox-img.is-dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+/* 放大期间锁背景滚动，避免滚轮穿透到正文（真正滚动容器是 .content，只锁 body 挡不住） */
+body.lightbox-open,
+body.lightbox-open .content {
   overflow: hidden;
 }
 
@@ -1826,6 +1894,14 @@ body.lightbox-open {
   .image-lightbox-close {
     top: 10px;
     right: 10px;
+  }
+  .image-lightbox-toolbar {
+    bottom: 10px;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .image-lightbox-hint {
+    display: none;
   }
 }
 

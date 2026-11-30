@@ -18,14 +18,23 @@
   3. **运行时素材自检**：源码（index.html / app.js / js/app.js / css/style.css）里
      按相对路径引用、且磁盘上确实存在的素材（.ico/.jpg/.png/.svg/.woff…），
      必须全在打包清单里。
-     —— 这条是踩坑后加的：水印素材 hutao-logo-300.jpg / hutao.jpg 曾被漏掉，
+     —— 这条是踩坑后加的：水印素材 hutao-logo-300.jpg 曾被漏掉，
      便携版导出的 PDF 于是静默没有 logo（代码里是优雅降级，不会报错，只表现为「少了东西」）。
+     例外见 EXCLUDED_ASSETS：故意不入包、但源码里仍写着相对路径的素材。
 """
 import hashlib
 import os
 import re
 import sys
 import zipfile
+
+# Windows 控制台默认 cp936 时，✓ / ℹ 这类符号会抛 UnicodeEncodeError，打包直接中断
+# （比乱码更糟：包没生成）。显式把输出流切成 UTF-8，无法编码时降级成替换字符。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT = os.path.join(BASE, 'markdown-viewer-portable.zip')
@@ -47,8 +56,8 @@ OPTIONAL_ROOT = [
     'start.sh',
     'setup-env.bat',
     'setup-env.ps1',
-    'hutao.jpg',              # PDF 水印回退用原图（小图缺失时读它）
     'hutao-logo-300.jpg',     # PDF 水印首选的小图，见 AGENTS.md §6.16
+                              # 原图 hutao.jpg 故意不入包，见 EXCLUDED_ASSETS
 ]
 
 # 需要整体打包的目录（递归包含其下所有文件）
@@ -59,6 +68,15 @@ DIRS = [
 ]
 
 # 运行时素材自检：扫描这些源码，抽出相对路径素材引用
+# 故意不进便携版的素材（源码里仍有相对路径引用，所以校验 3 必须认得它们）。
+#   hutao.jpg —— PDF 水印原图（1022×1022 / 127KB）。便携版只用预压缩的 hutao-logo-300.jpg
+#   （300×300 / 26KB，base64 后 34KB）；把原图也塞进包只会让每次发布白白多 127KB，
+#   且 `loadPdfLogo` 的「小图读不到 → 回退原图」这条路径在便携版里根本不会走到。
+#   回退逻辑本身保留（开发目录 / 自定义部署仍可能需要原图）。
+EXCLUDED_ASSETS = {
+    'hutao.jpg': 'PDF 水印原图，便携版改用 hutao-logo-300.jpg',
+}
+
 ASSET_EXT = ('.ico', '.jpg', '.jpeg', '.png', '.svg', '.gif', '.webp', '.woff', '.woff2')
 SCAN_SOURCES = ['index.html', 'app.js', 'js/app.js', 'css/style.css']
 
@@ -152,7 +170,9 @@ for fname in missing_optional:
 
 # ---------- 校验 3：运行时素材自检 ----------
 assets = referenced_assets()
-absent = {rel: raw for rel, raw in assets.items() if rel not in files_to_pack}
+excluded = sorted(rel for rel in assets if rel in EXCLUDED_ASSETS and rel not in files_to_pack)
+absent = {rel: raw for rel, raw in assets.items()
+          if rel not in files_to_pack and rel not in EXCLUDED_ASSETS}
 if absent:
     print('错误：以下素材被源码引用、磁盘上也存在，但没有进打包清单'
           '（便携版会静默缺少它们）：')
@@ -161,6 +181,8 @@ if absent:
     print('  修法：把该文件加进本脚本的 REQUIRED_ROOT/OPTIONAL_ROOT。')
     sys.exit(1)
 print('✓ 运行时素材自检通过（源码引用 %d 个素材，全部在包内）' % len(assets))
+for rel in excluded:
+    print('  ℹ 按 EXCLUDED_ASSETS 故意排除：%s（%s）' % (rel, EXCLUDED_ASSETS[rel]))
 
 # ---------- 写 zip ----------
 total = 0

@@ -6,6 +6,19 @@
 
 ---
 
+## [v1.1.27] - 2026-11-14
+### 新增
+- **图片预览缩放（用户反馈）**：图片放大弹层新增底部工具条（`−` / 百分比 / `＋` / 适应 / 1:1）与提示「滚轮缩放 · 拖动平移 · 双击切换适应/原始」。滚轮以**光标位置为锚点**缩放（光标下的点在缩放前后不动），`zoom > 1` 时可按住拖动平移；快捷键 `+`/`=` 放大、`-` 缩小、`0` 适应窗口、`1` 原始大小、双击在适应与 1:1 之间切换。百分比标签显示的是**相对原图**的比例（适应窗口时按图片尺寸自动算出，如 50%），1:1 = `zoom = 1/fitScale`。
+- 缩放的状态与位移全部集中在 `src/50-ui-theme.js` 的 IMAGE_LIGHTBOX 段（`imageLightboxZoom/PanX/PanY`、`imageLightboxFitScale`、`setImageLightboxZoom`、`zoomImageLightboxBy`、`resetImageLightboxZoom`、`showImageLightboxActualSize`、`begin/move/endImageLightboxDrag`），`bindContentJumpEvents` 只转接事件；`refreshImageLightboxZoomLabel()` 是 transform 与百分比标签的唯一刷新点。
+
+### 优化
+- **整页编辑支持长行软换行（用户反馈）**：此前 textarea 用 `white-space: pre`，几百字符的段落/链接行必须横向滚动才看得全。改为 `pre-wrap` + `overflow-wrap: anywhere`：保留源码换行与缩进，超宽行在容器内软折，没有空格的长串（URL、base64、长路径）也能断开；横向滚动关闭，只留垂直滚动。
+
+### 说明
+- AGENTS.md 的 §6.6 补记缩放的四个不要改的口径（相对适应窗口的 zoom vs 相对原图的标签、fitScale 要除掉当前 zoom、锚点反算 pan、拖动挂 document），并把全文压回注入预算内：65325 → **65153 字节**（超 65244 就会被从尾部静默截断）。
+- 软换行只影响**显示**，`textarea.value`、Tab 缩进、保存写盘仍按源码的行与字符处理 —— 折行不会插入换行符，保存后的文件与编辑时看到的行数一致。
+- **便携版不再打原图水印 `hutao.jpg`（127KB，打包脚本改动，不升版本号）**：水印只用 `hutao-logo-300.jpg`（26KB），原图那条「小图读不到 → 回退原图」的路径在便携版里走不到，留着只是徒增体积。`packup.py` 新增 `EXCLUDED_ASSETS` 登记这条故意排除，素材自检会打印「按 EXCLUDED_ASSETS 故意排除：hutao.jpg」；顺带修掉 cp936 控制台下 `print('✓ …')` 抛 `UnicodeEncodeError` 导致打包中断的问题（stdout/stderr 强制 UTF-8）。
+
 ## [v1.1.26] - 2026-11-14
 ### 新增
 - **整页编辑模式**：工具栏新增「✏️ 整页编辑」（`#btn-fullpage-edit`）与 `#page-editor` 弹层，可直接编辑当前文档的完整源码。弹层**不走「失焦即保存」**，只有 Ctrl+S / 「💾 保存」才写盘；取消是两步（第一次点只把按钮变成「⚠ 放弃修改」并 toast），避免整篇内容被误覆盖。

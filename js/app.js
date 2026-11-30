@@ -6638,14 +6638,28 @@
   // 图片放大预览：在当前页面弹层里查看，不再 window.open 新标签页。
   // 为什么必须改成页面内：浏览器只禁止「顶层导航」到 file:// 本地文件，不禁止页面内 <img> 加载本地图片，
   // 所以 file:// 模式下新标签页打不开图片，页面内反而能正常预览。
+  // 缩放状态（v1.1.27）：zoom 是相对「适应窗口」的倍率 —— 1 = CSS 的 max-width/max-height
+  // 算出的那一版尺寸。标签上显示的是**相对原图**的比例（fitScale × zoom），
+  // 所以「100%」才等于「一个图片像素占一个屏幕像素」（典型的图片查看器口径）。
+  let imageLightboxZoom = 1;
+  let imageLightboxPanX = 0;
+  let imageLightboxPanY = 0;
+  let imageLightboxDrag = null;
+  const IMAGE_LIGHTBOX_ZOOM_MIN = 0.1;
+  const IMAGE_LIGHTBOX_ZOOM_MAX = 20;
+
   function openImageLightbox(src) {
     if (!src) return;
     const box = document.getElementById('image-lightbox');
     const img = document.getElementById('image-lightbox-img');
     if (!box || !img) return;
+    resetImageLightboxZoom(); // 每张图都从「适应窗口」看起，避免沿用上一张的倍率与位移
     img.setAttribute('src', src);
     box.hidden = false;
     document.body.classList.add('lightbox-open');
+    // naturalWidth 要等图加载完才有值；缓存命中时 complete 已为真，直接刷新即可
+    if (img.complete && img.naturalWidth) refreshImageLightboxZoomLabel();
+    else img.addEventListener('load', refreshImageLightboxZoomLabel, { once: true });
   }
 
   // 幂等：Esc、点遮罩、点 ✕ 三条路径都可能调用它，重复调用必须无副作用
@@ -6656,7 +6670,100 @@
     const img = document.getElementById('image-lightbox-img');
     // 断开引用，避免关层后仍把大图挂在 DOM 上
     if (img) img.removeAttribute('src');
+    // 缩放的 transform / 光标形态是「每张图独立」的临时状态，关层必须复位
+    if (img) {
+      img.style.transform = '';
+      img.classList.remove('is-zoomed', 'is-dragging');
+    }
+    imageLightboxDrag = null;
+    resetImageLightboxZoom();
     document.body.classList.remove('lightbox-open');
+  }
+
+  // 「适应态显示宽度 / 原图宽度」。rect 已含 transform 的缩放，先除掉 zoom 还原到适应态
+  function imageLightboxFitScale(img) {
+    if (!img || !img.naturalWidth) return 0;
+    const w = img.getBoundingClientRect().width;
+    if (!w) return 0;
+    return (w / imageLightboxZoom) / img.naturalWidth;
+  }
+
+  // 位移/缩放与百分比标签的唯一刷新点
+  function refreshImageLightboxZoomLabel() {
+    const img = document.getElementById('image-lightbox-img');
+    if (img) {
+      img.style.transform = (imageLightboxZoom === 1 && !imageLightboxPanX && !imageLightboxPanY)
+        ? ''
+        : 'translate(' + imageLightboxPanX + 'px, ' + imageLightboxPanY + 'px) scale(' + imageLightboxZoom + ')';
+      img.classList.toggle('is-zoomed', imageLightboxZoom > 1.0001);
+    }
+    const label = document.getElementById('image-lightbox-zoom-label');
+    if (label) {
+      const fit = imageLightboxFitScale(img);
+      label.textContent = (fit > 0 ? Math.round(fit * imageLightboxZoom * 100) : 100) + '%';
+    }
+  }
+
+  // cx / cy = 缩放锚点（相对遮罩中心的屏幕像素偏移）。滚轮传光标位置，按钮传 0（居中缩放）
+  function setImageLightboxZoom(next, cx, cy) {
+    const clamped = Math.min(IMAGE_LIGHTBOX_ZOOM_MAX, Math.max(IMAGE_LIGHTBOX_ZOOM_MIN, next));
+    if (Math.abs(clamped - imageLightboxZoom) < 0.0001) return;
+    if (clamped <= 1.0001) {
+      // 回到适应或更小：强制居中，否则缩到 10% 时图片会停在奇怪的位置
+      imageLightboxPanX = 0;
+      imageLightboxPanY = 0;
+    } else if (typeof cx === 'number' && typeof cy === 'number') {
+      // 让光标下的那个点在缩放前后停在同一处：屏幕位置 c = pan + zoom × d
+      const ratio = clamped / imageLightboxZoom;
+      imageLightboxPanX = cx - (cx - imageLightboxPanX) * ratio;
+      imageLightboxPanY = cy - (cy - imageLightboxPanY) * ratio;
+    }
+    imageLightboxZoom = clamped;
+    refreshImageLightboxZoomLabel();
+  }
+
+  function zoomImageLightboxBy(factor, cx, cy) {
+    setImageLightboxZoom(imageLightboxZoom * factor, cx, cy);
+  }
+
+  function resetImageLightboxZoom() {
+    imageLightboxZoom = 1;
+    imageLightboxPanX = 0;
+    imageLightboxPanY = 0;
+    refreshImageLightboxZoomLabel();
+  }
+
+  // 1:1 —— 一个图片像素占一个屏幕像素（小图在适应态本就可能 ≥100%，大图则会远小于 100%）
+  function showImageLightboxActualSize() {
+    const img = document.getElementById('image-lightbox-img');
+    const fit = imageLightboxFitScale(img);
+    if (!fit) return;
+    imageLightboxPanX = 0;
+    imageLightboxPanY = 0;
+    setImageLightboxZoom(1 / fit, 0, 0);
+  }
+
+  function beginImageLightboxDrag(event) {
+    const box = document.getElementById('image-lightbox');
+    if (!box || box.hidden || imageLightboxZoom <= 1.0001) return; // 适应态没有可拖的余量
+    event.preventDefault();
+    const img = document.getElementById('image-lightbox-img');
+    if (img) img.classList.add('is-dragging');
+    imageLightboxDrag = { x: event.clientX, y: event.clientY, panX: imageLightboxPanX, panY: imageLightboxPanY };
+  }
+
+  function moveImageLightboxDrag(event) {
+    if (!imageLightboxDrag) return;
+    imageLightboxPanX = imageLightboxDrag.panX + (event.clientX - imageLightboxDrag.x);
+    imageLightboxPanY = imageLightboxDrag.panY + (event.clientY - imageLightboxDrag.y);
+    refreshImageLightboxZoomLabel();
+  }
+
+  function endImageLightboxDrag() {
+    if (!imageLightboxDrag) return;
+    imageLightboxDrag = null;
+    const img = document.getElementById('image-lightbox-img');
+    if (img) img.classList.remove('is-dragging');
   }
   // === IMAGE_LIGHTBOX_END ===
 
@@ -7360,6 +7467,44 @@
       if (imageLightboxCloseBtn) {
         imageLightboxCloseBtn.addEventListener('click', closeImageLightbox);
       }
+
+      // 图片缩放（v1.1.27）：滚轮以光标为锚点 / 拖动平移 / 工具条按钮 / 双击切换适应与原始大小。
+      // 状态与位移计算全在 50-ui-theme.js（setImageLightboxZoom 等），这里只做事件转接。
+      if (imageLightbox) {
+        imageLightbox.addEventListener('wheel', function (event) {
+          if (imageLightbox.hidden) return;
+          event.preventDefault(); // 阻止滚轮穿透到正文（正文正是靠滚轮滚动的）
+          var rect = imageLightbox.getBoundingClientRect();
+          var cx = event.clientX - (rect.left + rect.width / 2);
+          var cy = event.clientY - (rect.top + rect.height / 2);
+          zoomImageLightboxBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, cx, cy);
+        }, { passive: false });
+      }
+      var imageLightboxImg = document.getElementById('image-lightbox-img');
+      if (imageLightboxImg) {
+        imageLightboxImg.addEventListener('mousedown', beginImageLightboxDrag);
+        imageLightboxImg.addEventListener('dblclick', function () {
+          if (!imageLightbox || imageLightbox.hidden) return;
+          if (imageLightboxZoom > 1.0001) resetImageLightboxZoom();
+          else showImageLightboxActualSize();
+        });
+      }
+      // 拖动时鼠标会移出图片、甚至移出视口，所以 move/up 必须挂在 document 上（处理函数自己判空）
+      document.addEventListener('mousemove', moveImageLightboxDrag);
+      document.addEventListener('mouseup', endImageLightboxDrag);
+      var imageLightboxZoomOut = document.getElementById('image-lightbox-zoom-out');
+      if (imageLightboxZoomOut) {
+        imageLightboxZoomOut.addEventListener('click', function () { zoomImageLightboxBy(1 / 1.25); });
+      }
+      var imageLightboxZoomIn = document.getElementById('image-lightbox-zoom-in');
+      if (imageLightboxZoomIn) {
+        imageLightboxZoomIn.addEventListener('click', function () { zoomImageLightboxBy(1.25); });
+      }
+      var imageLightboxFitBtn = document.getElementById('image-lightbox-fit');
+      if (imageLightboxFitBtn) imageLightboxFitBtn.addEventListener('click', resetImageLightboxZoom);
+      var imageLightboxActualBtn = document.getElementById('image-lightbox-actual');
+      if (imageLightboxActualBtn) imageLightboxActualBtn.addEventListener('click', showImageLightboxActualSize);
+
       document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') {
           // 整页编辑弹层在最上层：一次 Esc 只关它（stopPropagation 挡不住同一节点上的兄弟监听，得显式让位）
@@ -7372,6 +7517,25 @@
           }
           var lightbox = document.getElementById('image-lightbox');
           if (lightbox && !lightbox.hidden) closeImageLightbox();
+          return;
+        }
+        // 图片预览的缩放快捷键：只在弹层打开时生效，且不抢 Ctrl/Alt/Cmd 组合键
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+        if (isPageEditorOpen()) return;
+        var zoomBox = document.getElementById('image-lightbox');
+        if (!zoomBox || zoomBox.hidden) return;
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault();
+          zoomImageLightboxBy(1.25);
+        } else if (event.key === '-' || event.key === '_') {
+          event.preventDefault();
+          zoomImageLightboxBy(1 / 1.25);
+        } else if (event.key === '0') {
+          event.preventDefault();
+          resetImageLightboxZoom();
+        } else if (event.key === '1') {
+          event.preventDefault();
+          showImageLightboxActualSize();
         }
       });
 
@@ -8749,7 +8913,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.26)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.27)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();
