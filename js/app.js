@@ -662,6 +662,11 @@
     undoStack: [],
     undoStacks: {},
     theme: completeTheme({ name: 'github-light', isDark: false, colors: {} }),
+    // 两套主题槽（v1.1.28）：浅色一个、深色一个，工具栏「一键切换」在两者之间来回切，
+    // 而不是把当前主题的 isDark 取反（那样切过去还是同一套配色，观感几乎不变）。
+    // null = 尚未初始化，由 50-ui-theme.js 的 loadThemeSlots() 回落成
+    // github-light / github-dark 两个预设；用户选过的主题则从对应槽里恢复。
+    themeSlots: { light: null, dark: null },
     search: '',
     searchMode: 'name',
     contentSearchResults: null, // 全文搜索行级结果：[{ path, name, lineIndex, lineNumber, text, isHeading, headingLevel, breadcrumbs, heading }]
@@ -6137,6 +6142,9 @@
   }
 
   function applyTheme() {
+    // 主题槽懒初始化（见下方「浅色 / 深色主题槽」段）：applyTheme 是「主题真正生效」的唯一出口，
+    // restoreTheme() 恢复完主题后必然经过这里 —— 在这里读槽只执行一次，且一定早于任何用户交互。
+    ensureThemeSlots();
     const theme = state.theme;
     let style = document.getElementById('dynamic-theme-style');
     if (!style) {
@@ -6149,28 +6157,201 @@
     document.documentElement.setAttribute('data-app-theme', theme.isDark ? 'dark' : 'light');
     // 工具栏「一键深色」按钮的图标跟着实际模式走（从主题抽屉、预设、导入主题改模式时都同步）
     updateDarkModeButton();
+    // 主题抽屉顶部的「☀️ 浅色 / 🌙 深色」二选一与槽名提示（v1.1.28）也在这里刷新 ——
+    // 任何一条改主题的路径都会经过 applyTheme()，所以它是这两个控件唯一的刷新点。
+    renderAppearanceSwitch();
   }
 
-  // ---------- 一键深色（v1.1.25） ----------
+  // ---------- 一键切换浅色 / 深色（v1.1.25 → v1.1.28 改成主题槽） ----------
   // 旧路径要「🎨 主题 → 勾选深色 → 保存」，而且文案写的是「深色文档背景」，
   // 实际却把工具栏 / 侧栏 / 正文背景整体切成深色 —— 说明与行为不符、入口也太深。
+  // v1.1.28 起不再「把当前主题的 isDark 取反」：那样切过去还是同一套配色，
+  // 浅色读者切到「深色」仍看到白底黑字（配色没变），等于没切。现在维护两套主题槽。
   function updateDarkModeButton() {
     const btn = document.getElementById('btn-toggle-dark');
     if (!btn) return;
     const dark = !!(state.theme && state.theme.isDark);
     btn.textContent = dark ? '☀️' : '🌙';
     btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
-    btn.title = dark ? '切换到浅色界面' : '切换到深色界面';
+    btn.title = dark ? '切换到浅色主题' : '切换到深色主题';
   }
 
-  // 只翻转 isDark（不动配色方案），等价于主题抽屉里的那个复选框，但一次点击完成。
-  function toggleDarkMode() {
-    state.theme.isDark = !state.theme.isDark;
-    applyTheme();
-    renderThemeEditor();   // 主题抽屉里的复选框 / 预览保持同步
-    saveThemeToStorage();
-    toast(state.theme.isDark ? '已切换到深色界面' : '已切换到浅色界面');
+  // === THEME_SLOTS_BEGIN ===
+  // 浅色 / 深色主题槽：两套主题各自记住上一次用过的那个（含用户导入的主题），
+  // 「一键切换」= 应用另一个槽里的主题。存储只用一个 key（两个槽一起写），
+  // 因为槽是成对语义 —— 分两个 key 会出现「一读一写」的半旧半新状态。
+  const THEME_SLOTS_KEY = 'markdown-viewer-theme-slots';
+  let themeSlotsLoaded = false;
+  // 每个槽里的主题是否来自用户存储（true）还是「从未初始化」的预设兜底（false）。
+  // 只有 false 的槽才允许被「当前正在用的主题」填充 —— 用户已经选过的槽绝不能被刷新覆盖，
+  // 否则每次打开页面都会把槽重置成上次恢复的那一个主题。
+  let themeSlotsFromStorage = { light: false, dark: false };
+
+  function cloneTheme(theme) {
+    const src = theme || {};
+    return {
+      name: src.name || 'custom',
+      isDark: !!src.isDark,
+      colors: Object.assign({}, src.colors),
+      customCSS: String(src.customCSS || '')
+    };
   }
+
+  function themeKindName(theme) {
+    return theme && theme.isDark ? 'dark' : 'light';
+  }
+
+  // 读槽：每个槽都用 completeTheme() 归一（老数据/手改数据缺字段也不会渲染成空白配色）。
+  // 数据损坏（非法 JSON、null、空对象、缺 colors）一律回落预设 —— 主题是启动必经路径，
+  // 这里抛错会让整个应用白屏。
+  function loadThemeSlots() {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(localStorage.getItem(THEME_SLOTS_KEY) || 'null');
+    } catch (e) {
+      parsed = null;   // 非法 JSON 当作没存过
+    }
+    if (!parsed || typeof parsed !== 'object') parsed = {};
+
+    const presetFor = { light: 'github-light', dark: 'github-dark' };
+    const slots = { light: null, dark: null };
+    ['light', 'dark'].forEach(function (kind) {
+      const raw = parsed[kind];
+      const usable = !!raw && typeof raw === 'object'
+        && !!raw.colors && typeof raw.colors === 'object';
+      themeSlotsFromStorage[kind] = usable;
+      const theme = completeTheme(usable ? raw : THEMES[presetFor[kind]]);
+      // 槽的 kind 就是它的身份：浅色槽里只能放浅色主题。
+      // 万一存进来的数据 isDark 与槽不符（手改 / 旧数据），按槽纠正 ——
+      // 否则点「☀️ 浅色」却把界面切深了，且 active 高亮会对不上。
+      theme.isDark = kind === 'dark';
+      slots[kind] = theme;
+    });
+    state.themeSlots = slots;
+    themeSlotsLoaded = true;
+  }
+
+  function saveThemeSlots() {
+    const slots = state.themeSlots || {};
+    const data = {
+      light: cloneTheme(slots.light || completeTheme(THEMES['github-light'])),
+      dark: cloneTheme(slots.dark || completeTheme(THEMES['github-dark']))
+    };
+    try {
+      localStorage.setItem(THEME_SLOTS_KEY, JSON.stringify(data));
+    } catch (e) {
+      // 某些隐私模式下 localStorage 不可用，忽略即可（槽仍在内存里生效）
+    }
+  }
+
+  // 把某个主题记进它自己那一种明暗的槽里。
+  // 只按 isDark 决定槽位 —— 调用方不需要知道「当前是浅色还是深色」。
+  function rememberThemeSlot(theme) {
+    if (!theme) return;
+    if (!state.themeSlots) state.themeSlots = { light: null, dark: null };
+    const kind = themeKindName(theme);
+    state.themeSlots[kind] = cloneTheme(theme);
+    themeSlotsFromStorage[kind] = true;
+    saveThemeSlots();
+  }
+
+  // 槽里那个主题的显示名：预设用 THEMES 的 label，用户导入的用 userThemes 的 label，
+  // 认不出（例如已保存成 'custom'）时回落 name，再兜底「自定义」。
+  function themeSlotLabel(kind) {
+    const slots = state.themeSlots || {};
+    const theme = slots[kind] || THEMES[kind === 'dark' ? 'github-dark' : 'github-light'];
+    if (!theme) return '自定义';
+    const name = theme.name || '';
+    const preset = THEMES[name];
+    if (preset && preset.label) return preset.label;
+    if (name === 'custom') return '自定义';
+    const userTheme = (state.userThemes || []).find(function (t) { return t.name === name; });
+    if (userTheme) return userTheme.label || userTheme.name;
+    return name || '自定义';
+  }
+
+  // 应用某个槽里的主题 —— 「一键切换」与抽屉里的「☀️ 浅色 / 🌙 深色」二选一都走这里。
+  function applyThemeSlot(kind) {
+    const target = kind === 'dark' ? 'dark' : 'light';
+    if (!themeSlotsLoaded) loadThemeSlots();
+    const slots = state.themeSlots || (state.themeSlots = { light: null, dark: null });
+    let slot = slots[target];
+    if (!slot) {
+      // 槽为空（理论上 loadThemeSlots 已兜底，这里再兜一次，避免 applyThemeSlot 早于初始化被调用）
+      slot = completeTheme(THEMES[target === 'dark' ? 'github-dark' : 'github-light']);
+      slot.isDark = target === 'dark';
+      slots[target] = slot;
+    }
+    state.theme = completeTheme(slot);
+    // 明暗由槽决定，不信槽里存的值（与 loadThemeSlots 同一个口径）
+    state.theme.isDark = target === 'dark';
+    applyTheme();
+    renderThemeEditor();
+    saveThemeToStorage();
+    toast(target === 'dark'
+      ? '已切换到深色主题：' + themeSlotLabel('dark')
+      : '已切换到浅色主题：' + themeSlotLabel('light'));
+  }
+
+  function toggleAppearance() {
+    if (!themeSlotsLoaded) loadThemeSlots();
+    applyThemeSlot(state.theme && state.theme.isDark ? 'light' : 'dark');
+  }
+
+  // 兼容别名：工具栏 #btn-toggle-dark 仍绑这个名字（见 60-ui-init.js 的 bindQuickToggleEvents）
+  function toggleDarkMode() {
+    toggleAppearance();
+  }
+
+  // 主题抽屉顶部「☀️ 浅色 / 🌙 深色」二选一 + 槽名提示的唯一刷新点（由 applyTheme 调用）。
+  // 控件由 index.html 提供，可能还没渲染出来（或旧版本没有），所以逐个判空。
+  function renderAppearanceSwitch() {
+    const dark = !!(state.theme && state.theme.isDark);
+    const lightBtn = document.getElementById('appearance-light');
+    if (lightBtn) {
+      lightBtn.classList.toggle('active', !dark);
+      lightBtn.setAttribute('aria-pressed', dark ? 'false' : 'true');
+    }
+    const darkBtn = document.getElementById('appearance-dark');
+    if (darkBtn) {
+      darkBtn.classList.toggle('active', dark);
+      darkBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    }
+    const hint = document.getElementById('appearance-hint');
+    if (hint) {
+      hint.textContent = '☀️ 浅色：' + themeSlotLabel('light') + ' · 🌙 深色：' + themeSlotLabel('dark');
+    }
+  }
+
+  // 懒初始化：读一次槽（只执行一次），并把「当前正在用的主题」补进它自己的槽。
+  // 为什么需要补：首次升级到这个版本时两个槽都还没数据，restoreTheme() 恢复出来的
+  // 可能是用户导入的深色主题；不补的话第一次点「一键切换」会跳到预设 github-dark，
+  // 把用户正在用的主题顶掉。
+  function ensureThemeSlots() {
+    if (!themeSlotsLoaded) loadThemeSlots();
+    seedThemeSlot();
+  }
+
+  function seedThemeSlot() {
+    const theme = state.theme;
+    if (!theme) return;
+    const kind = themeKindName(theme);
+    // 用户已经明确选过的槽不动（否则刷新会把槽重置成恢复出来的那个主题）
+    if (themeSlotsFromStorage[kind]) return;
+    const current = (state.themeSlots || {})[kind];
+    // 槽内容已经就是当前主题时不必重写（applyTheme 会被频繁调用，避免无意义的 localStorage 写入）
+    if (current
+      && current.name === theme.name
+      && !!current.isDark === !!theme.isDark
+      && current.customCSS === String(theme.customCSS || '')
+      && JSON.stringify(current.colors) === JSON.stringify(theme.colors || {})) {
+      return;
+    }
+    if (!state.themeSlots) state.themeSlots = { light: null, dark: null };
+    state.themeSlots[kind] = cloneTheme(theme);
+    saveThemeSlots();
+  }
+  // === THEME_SLOTS_END ===
 
   function saveThemeToStorage() {
     const data = themeExportData();
@@ -6272,18 +6453,40 @@
     }
   }
 
+  // 预设下拉框按明暗分组（v1.1.28）：用户挑主题时先想到的是「我要浅色还是深色」，
+  // 平铺 7 个选项看不出哪些是深色。用 <optgroup> 而不是两个下拉框 ——
+  // setTheme(name) / #theme-preset 的 change 绑定都按一个 select 工作，结构不变。
   function renderThemePresets() {
     const select = document.getElementById('theme-preset');
     if (!select) return;
-    const builtinNames = ['github-light', 'github-dark', 'atom-one-dark', 'dracula', 'solarized-light', 'keepalived', 'custom'];
-    let html = '';
-    builtinNames.forEach(function (key) {
+    const lightKeys = ['github-light', 'solarized-light'];
+    const darkKeys = ['github-dark', 'atom-one-dark', 'dracula', 'keepalived'];
+    function optionHtml(value, label) {
+      return '<option value="' + escapeHtml(value) + '">' + escapeHtml(label) + '</option>';
+    }
+    let lightHtml = '';
+    let darkHtml = '';
+    lightKeys.forEach(function (key) {
       const t = THEMES[key];
-      if (t) html += '<option value="' + key + '">' + escapeHtml(t.label) + '</option>';
+      if (t) lightHtml += optionHtml(key, t.label || key);
     });
-    state.userThemes.forEach(function (t) {
-      html += '<option value="' + escapeHtml(t.name) + '">' + escapeHtml(t.label || t.name) + '</option>';
+    darkKeys.forEach(function (key) {
+      const t = THEMES[key];
+      if (t) darkHtml += optionHtml(key, t.label || key);
     });
+    // 用户导入的主题按它自己的 isDark 归组（没有 isDark 的当浅色，与 completeTheme 口径一致）
+    (state.userThemes || []).forEach(function (t) {
+      const html = optionHtml(t.name, t.label || t.name);
+      if (t.isDark) darkHtml += html;
+      else lightHtml += html;
+    });
+    let html = '';
+    if (lightHtml) html += '<optgroup label="☀️ 浅色主题">' + lightHtml + '</optgroup>';
+    if (darkHtml) html += '<optgroup label="🌙 深色主题">' + darkHtml + '</optgroup>';
+    // 「自定义」不放明暗组里：它既不是一个配色方案，也不参与一键切换
+    if (THEMES['custom']) {
+      html += '<optgroup label="其它">' + optionHtml('custom', THEMES['custom'].label || '自定义') + '</optgroup>';
+    }
     select.innerHTML = html;
   }
 
@@ -6424,6 +6627,8 @@
       applyTheme();
       renderThemeEditor();
       saveThemeToStorage();
+      // 选过的主题记进它自己那一种明暗的槽（v1.1.28）：下次「一键切换」切回来就是它
+      rememberThemeSlot(state.theme);
       return;
     }
 
@@ -6432,15 +6637,21 @@
     applyTheme();
     renderThemeEditor();
     saveThemeToStorage();
+    rememberThemeSlot(state.theme);
   }
 
   function saveCurrentTheme() {
     const theme = state.theme;
-    theme.colors = readColorEditor('color-editor');
-    theme.isDark = document.getElementById('theme-dark-toggle').checked;
+    // 配色编辑器不在 DOM 里时不要读它：readColorEditor 对缺失容器返回空对象 {}，
+    // 直接赋值会把整份调色板清空（随后这个空配色还会被记进主题槽）。
+    if (document.getElementById('color-editor')) theme.colors = readColorEditor('color-editor');
+    // v1.1.28：主题抽屉里的「深色界面」复选框已换成「☀️ 浅色 / 🌙 深色」二选一（主题槽），
+    // 明暗不再由编辑器决定 —— 这里保持 theme.isDark 原样（勾选框若还在，也不读它）。
     const customCssEl = document.getElementById('custom-css');
     theme.customCSS = customCssEl ? customCssEl.value : '';
 
+    // #theme-preset 可能还没渲染出来（启动早期 / 控件被搬走），所有赋值都判空
+    const presetSelect = document.getElementById('theme-preset');
     const userThemeIndex = state.userThemes.findIndex(function (t) { return t.name === theme.name; });
     if (userThemeIndex >= 0) {
       const userTheme = state.userThemes[userThemeIndex];
@@ -6449,13 +6660,15 @@
       userTheme.customCSS = theme.customCSS;
       saveUserThemes();
       renderThemePresets();
-      document.getElementById('theme-preset').value = theme.name;
+      if (presetSelect) presetSelect.value = theme.name;
     } else {
       theme.name = 'custom';
-      document.getElementById('theme-preset').value = 'custom';
+      if (presetSelect) presetSelect.value = 'custom';
     }
     applyTheme();
     saveThemeToStorage();
+    // 编辑过的配色也要留在这个槽里，否则一键切走再切回来会丢掉刚调的颜色
+    rememberThemeSlot(theme);
   }
 
   // ---------- 主题编辑器 ----------
@@ -6477,11 +6690,25 @@
 
   function renderThemeEditor() {
     const theme = state.theme;
-    document.getElementById('theme-preset').value = theme.name;
-    document.getElementById('theme-dark-toggle').checked = theme.isDark;
+    // 回填 #theme-preset 要容错：当前主题可能是一个还没重新渲染进下拉框的用户主题，
+    // 直接 select.value = xxx 不会抛错，但会静默变成「空选」—— 匹配不上时退到「自定义」。
+    const presetSelect = document.getElementById('theme-preset');
+    if (presetSelect) {
+      presetSelect.value = theme.name;
+      if (presetSelect.value !== theme.name) {
+        const hasCustom = Array.prototype.some.call(presetSelect.options || [], function (opt) {
+          return opt.value === 'custom';
+        });
+        if (hasCustom) presetSelect.value = 'custom';
+      }
+    }
     const customCssEl = document.getElementById('custom-css');
     if (customCssEl) customCssEl.value = theme.customCSS || '';
-    renderColorEditor(COLOR_DEFS, theme.colors, document.getElementById('color-editor'));
+    const colorEditor = document.getElementById('color-editor');
+    if (colorEditor) renderColorEditor(COLOR_DEFS, theme.colors, colorEditor);
+    // v1.1.28：#theme-dark-toggle 已移除（明暗改由主题槽决定），
+    // 抽屉顶部「☀️ 浅色 / 🌙 深色」二选一与槽名提示在这里刷新。
+    renderAppearanceSwitch();
   }
 
   function renderPdfThemeEditor() {
@@ -6853,6 +7080,8 @@
     document.getElementById('theme-drawer').classList.add('open');
     document.getElementById('theme-drawer').setAttribute('aria-hidden', 'false');
     setThemeMode(state.themeMode);
+    // renderThemeEditor() 内部会调 renderAppearanceSwitch()，所以抽屉一打开
+    // 「☀️ 浅色 / 🌙 深色」的 active 态与槽名提示就是最新的（v1.1.28）
     renderThemeEditor();
     renderPdfThemeEditor();
     renderSettingsEditor();
@@ -6871,6 +7100,9 @@
     const drawer = document.getElementById('settings-drawer');
     if (!drawer) return;
     renderSettingsEditor();   // 打开前先回填，保证控件与 state 一致（不要只靠初始化时调一次）
+    // 设置抽屉里也放了「阅读类」控件与明暗入口（v1.1.28 的重整）：
+    // 明暗二选一不管最终落在哪个抽屉，打开时都刷一次（逐个判空，控件不存在时无副作用）
+    renderAppearanceSwitch();
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
   }
@@ -6959,6 +7191,7 @@
   function bindEvents() {
     bindFileOpenEvents();
     bindThemeDrawerEvents();
+    bindReadingSettingsEvents(); // 设置抽屉：阅读与显示（字号/注释斜体/图片背景）
     bindSidebarEvents();
     bindSidebarMenuEvents();
     bindContentMenuEvents();
@@ -7376,9 +7609,22 @@
       setTheme(this.value);
     });
 
-    document.getElementById('theme-dark-toggle').addEventListener('change', function () {
-      saveCurrentTheme();
-    });
+    // 外观切换（v1.1.28）：浅色 / 深色两个主题槽 + 一键切换。
+    // 状态与落盘全在 50-ui-theme.js（applyThemeSlot / toggleAppearance /
+    // renderAppearanceSwitch），这里只转接点击。
+    // 原来的「深色界面」复选框已随抽屉改版移除，它的 change 监听也一并删除。
+    const appearanceLightBtn = document.getElementById('appearance-light');
+    if (appearanceLightBtn) {
+      appearanceLightBtn.addEventListener('click', function () { applyThemeSlot('light'); });
+    }
+    const appearanceDarkBtn = document.getElementById('appearance-dark');
+    if (appearanceDarkBtn) {
+      appearanceDarkBtn.addEventListener('click', function () { applyThemeSlot('dark'); });
+    }
+    const toggleAppearanceBtn = document.getElementById('btn-toggle-appearance');
+    if (toggleAppearanceBtn) {
+      toggleAppearanceBtn.addEventListener('click', function () { toggleAppearance(); });
+    }
 
     document.getElementById('custom-css').addEventListener('input', function () {
         saveCurrentTheme();
@@ -7613,6 +7859,39 @@
         });
       }
 
+      // 阅读宽度（设置抽屉）：只改正文栏最大宽度，导出产物不受影响
+      const readingWidthSelect = document.getElementById('reading-width');
+      if (readingWidthSelect) {
+        readingWidthSelect.addEventListener('change', function () {
+          state.settings.readingWidth = normalizeReadingWidth(this.value);
+          applySettings();
+          saveSettings();
+        });
+      }
+
+      // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑。
+      // 纯行为开关：不重渲染、不需要 applySettings —— 判定发生在「点编辑」的那一刻
+      //（见 startEditForTarget），同时右键菜单的「编辑」文案会跟着变。
+      const editModeSelect = document.getElementById('edit-mode-select');
+      if (editModeSelect) {
+        editModeSelect.addEventListener('change', function () {
+          state.settings.editMode = normalizeEditMode(this.value);
+          saveSettings();
+          // 回填一次，保证下拉显示的一定是「校验后」的值（非法值回落 block）
+          renderSettingsEditor();
+          toast(state.settings.editMode === 'page'
+            ? '编辑模式：整页编辑（点「编辑」弹整篇源码，Ctrl+S 保存）'
+            : '编辑模式：分块编辑（点哪块改哪块）');
+        });
+      }
+
+  }
+
+  // 设置抽屉：阅读与显示（v1.1.28 从 bindThemeDrawerEvents 搬出）。
+  // 只搬位置不改逻辑：这些控件原先挂在主题抽屉里，改版后 HTML 已挪到设置抽屉，
+  // 但 id 不变，所以绑定内容原样保留（每处仍 if (el) 判空、原 change/input 行为、
+  // 原 toast 文案一律不动）。放在 IIFE 顶层是因为它是独立功能域（§6.8 / §6.15）。
+  function bindReadingSettingsEvents() {
       const textSizeInput = document.getElementById('text-size');
       const codeSizeInput = document.getElementById('code-size');
       if (textSizeInput) {
@@ -7647,32 +7926,6 @@
           });
         }
 
-      // 阅读宽度（设置抽屉）：只改正文栏最大宽度，导出产物不受影响
-      const readingWidthSelect = document.getElementById('reading-width');
-      if (readingWidthSelect) {
-        readingWidthSelect.addEventListener('change', function () {
-          state.settings.readingWidth = normalizeReadingWidth(this.value);
-          applySettings();
-          saveSettings();
-        });
-      }
-
-      // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑。
-      // 纯行为开关：不重渲染、不需要 applySettings —— 判定发生在「点编辑」的那一刻
-      //（见 startEditForTarget），同时右键菜单的「编辑」文案会跟着变。
-      const editModeSelect = document.getElementById('edit-mode-select');
-      if (editModeSelect) {
-        editModeSelect.addEventListener('change', function () {
-          state.settings.editMode = normalizeEditMode(this.value);
-          saveSettings();
-          // 回填一次，保证下拉显示的一定是「校验后」的值（非法值回落 block）
-          renderSettingsEditor();
-          toast(state.settings.editMode === 'page'
-            ? '编辑模式：整页编辑（点「编辑」弹整篇源码，Ctrl+S 保存）'
-            : '编辑模式：分块编辑（点哪块改哪块）');
-        });
-      }
-
       // 代码块注释是否斜体（默认正体：斜体对中文注释反而更难读）
       const commentItalicToggle = document.getElementById('comment-italic-toggle');
       if (commentItalicToggle) {
@@ -7701,7 +7954,6 @@
           saveSettings();
         });
       }
-
   }
 
   // 搜索框 / 侧边栏切换 / 搜索结果点击
@@ -8913,7 +9165,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.27)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.28)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

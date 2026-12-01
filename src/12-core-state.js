@@ -6,6 +6,11 @@
     undoStack: [],
     undoStacks: {},
     theme: completeTheme({ name: 'github-light', isDark: false, colors: {} }),
+    // 两套主题槽（v1.1.28）：浅色一个、深色一个，工具栏「一键切换」在两者之间来回切，
+    // 而不是把当前主题的 isDark 取反（那样切过去还是同一套配色，观感几乎不变）。
+    // null = 尚未初始化，由 50-ui-theme.js 的 loadThemeSlots() 回落成
+    // github-light / github-dark 两个预设；用户选过的主题则从对应槽里恢复。
+    themeSlots: { light: null, dark: null },
     search: '',
     searchMode: 'name',
     contentSearchResults: null, // 全文搜索行级结果：[{ path, name, lineIndex, lineNumber, text, isHeading, headingLevel, breadcrumbs, heading }]

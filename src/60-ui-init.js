@@ -68,6 +68,7 @@
   function bindEvents() {
     bindFileOpenEvents();
     bindThemeDrawerEvents();
+    bindReadingSettingsEvents(); // 设置抽屉：阅读与显示（字号/注释斜体/图片背景）
     bindSidebarEvents();
     bindSidebarMenuEvents();
     bindContentMenuEvents();
@@ -485,9 +486,22 @@
       setTheme(this.value);
     });
 
-    document.getElementById('theme-dark-toggle').addEventListener('change', function () {
-      saveCurrentTheme();
-    });
+    // 外观切换（v1.1.28）：浅色 / 深色两个主题槽 + 一键切换。
+    // 状态与落盘全在 50-ui-theme.js（applyThemeSlot / toggleAppearance /
+    // renderAppearanceSwitch），这里只转接点击。
+    // 原来的「深色界面」复选框已随抽屉改版移除，它的 change 监听也一并删除。
+    const appearanceLightBtn = document.getElementById('appearance-light');
+    if (appearanceLightBtn) {
+      appearanceLightBtn.addEventListener('click', function () { applyThemeSlot('light'); });
+    }
+    const appearanceDarkBtn = document.getElementById('appearance-dark');
+    if (appearanceDarkBtn) {
+      appearanceDarkBtn.addEventListener('click', function () { applyThemeSlot('dark'); });
+    }
+    const toggleAppearanceBtn = document.getElementById('btn-toggle-appearance');
+    if (toggleAppearanceBtn) {
+      toggleAppearanceBtn.addEventListener('click', function () { toggleAppearance(); });
+    }
 
     document.getElementById('custom-css').addEventListener('input', function () {
         saveCurrentTheme();
@@ -722,6 +736,39 @@
         });
       }
 
+      // 阅读宽度（设置抽屉）：只改正文栏最大宽度，导出产物不受影响
+      const readingWidthSelect = document.getElementById('reading-width');
+      if (readingWidthSelect) {
+        readingWidthSelect.addEventListener('change', function () {
+          state.settings.readingWidth = normalizeReadingWidth(this.value);
+          applySettings();
+          saveSettings();
+        });
+      }
+
+      // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑。
+      // 纯行为开关：不重渲染、不需要 applySettings —— 判定发生在「点编辑」的那一刻
+      //（见 startEditForTarget），同时右键菜单的「编辑」文案会跟着变。
+      const editModeSelect = document.getElementById('edit-mode-select');
+      if (editModeSelect) {
+        editModeSelect.addEventListener('change', function () {
+          state.settings.editMode = normalizeEditMode(this.value);
+          saveSettings();
+          // 回填一次，保证下拉显示的一定是「校验后」的值（非法值回落 block）
+          renderSettingsEditor();
+          toast(state.settings.editMode === 'page'
+            ? '编辑模式：整页编辑（点「编辑」弹整篇源码，Ctrl+S 保存）'
+            : '编辑模式：分块编辑（点哪块改哪块）');
+        });
+      }
+
+  }
+
+  // 设置抽屉：阅读与显示（v1.1.28 从 bindThemeDrawerEvents 搬出）。
+  // 只搬位置不改逻辑：这些控件原先挂在主题抽屉里，改版后 HTML 已挪到设置抽屉，
+  // 但 id 不变，所以绑定内容原样保留（每处仍 if (el) 判空、原 change/input 行为、
+  // 原 toast 文案一律不动）。放在 IIFE 顶层是因为它是独立功能域（§6.8 / §6.15）。
+  function bindReadingSettingsEvents() {
       const textSizeInput = document.getElementById('text-size');
       const codeSizeInput = document.getElementById('code-size');
       if (textSizeInput) {
@@ -756,32 +803,6 @@
           });
         }
 
-      // 阅读宽度（设置抽屉）：只改正文栏最大宽度，导出产物不受影响
-      const readingWidthSelect = document.getElementById('reading-width');
-      if (readingWidthSelect) {
-        readingWidthSelect.addEventListener('change', function () {
-          state.settings.readingWidth = normalizeReadingWidth(this.value);
-          applySettings();
-          saveSettings();
-        });
-      }
-
-      // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑。
-      // 纯行为开关：不重渲染、不需要 applySettings —— 判定发生在「点编辑」的那一刻
-      //（见 startEditForTarget），同时右键菜单的「编辑」文案会跟着变。
-      const editModeSelect = document.getElementById('edit-mode-select');
-      if (editModeSelect) {
-        editModeSelect.addEventListener('change', function () {
-          state.settings.editMode = normalizeEditMode(this.value);
-          saveSettings();
-          // 回填一次，保证下拉显示的一定是「校验后」的值（非法值回落 block）
-          renderSettingsEditor();
-          toast(state.settings.editMode === 'page'
-            ? '编辑模式：整页编辑（点「编辑」弹整篇源码，Ctrl+S 保存）'
-            : '编辑模式：分块编辑（点哪块改哪块）');
-        });
-      }
-
       // 代码块注释是否斜体（默认正体：斜体对中文注释反而更难读）
       const commentItalicToggle = document.getElementById('comment-italic-toggle');
       if (commentItalicToggle) {
@@ -810,7 +831,6 @@
           saveSettings();
         });
       }
-
   }
 
   // 搜索框 / 侧边栏切换 / 搜索结果点击
@@ -2022,7 +2042,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.27)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.28)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

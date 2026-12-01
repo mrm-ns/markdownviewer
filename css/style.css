@@ -1509,6 +1509,112 @@ body.sidebar-collapsed .sidebar-resizer {
   margin-top: 8px;
 }
 
+/* ===== v1.1.28 抽屉信息架构：外观切换 / 设置分组 / 折叠区 ===== */
+/* 外观模式二选一 + 一键切换。原先只有一个「深色界面」复选框，翻转 isDark 却不换配色，
+   亮色主题翻成深色界面后代码块仍是亮色，看着像没生效。 */
+.appearance-switch {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.appearance-btn {
+  flex: 1 1 84px;
+  padding: 7px 10px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--app-fg);
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-border);
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.appearance-btn:hover {
+  background: var(--btn-hover);
+}
+
+.appearance-btn[aria-pressed="true"],
+.appearance-btn.active {
+  color: var(--active-fg);
+  background: var(--active-bg);
+  border-color: var(--active-bg);
+  font-weight: 600;
+}
+
+.appearance-toggle {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.appearance-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* 设置抽屉分组：阅读与显示 / 编辑 / 链接分区，一屏看得清 */
+.settings-group {
+  margin-bottom: 18px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--drawer-border);
+}
+
+.settings-group:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.settings-group-title {
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+/* 折叠区：逐项配色与高级 CSS 默认收起，抽屉首屏只留常用项 */
+.drawer-section {
+  margin-bottom: 18px;
+  padding: 0 12px;
+  background: var(--toolbar-bg);
+  border: 1px solid var(--drawer-border);
+  border-radius: 8px;
+}
+
+.drawer-section > summary {
+  padding: 10px 0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.drawer-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+.drawer-section > summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  transition: transform 0.15s ease;
+}
+
+.drawer-section[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.drawer-section .form-row:last-child {
+  margin-bottom: 12px;
+}
+
 /* ===== PDF 版式编辑器（字号 / 行高 / 纸张 / 字体） ===== */
 .layout-editor {
   display: grid;

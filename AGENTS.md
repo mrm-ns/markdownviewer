@@ -48,8 +48,8 @@ markdownviewer/
 **只加载根 `app.js`**，不要再加 `<script>`。
 
 两个右侧抽屉**并列**，都复用 `.theme-drawer` / `.drawer-panel` / `.drawer-mask` 这套 class（样式与滑入动画自动一致）：
-- `#theme-drawer`（🎨 主题）＝ 配色 / 版式编辑器，`openDrawer()` / `closeDrawer()`；
-- `#settings-drawer`（⚙ 齿轮 `#btn-settings`，图标不带文字）＝ 行为开关，`openSettingsDrawer()` / `closeSettingsDrawer()`。
+- `#theme-drawer`（🎨 主题）＝ 外观模式切换 + 主题预设 + 逐项配色（后者折叠在 `<details>` 里），`openDrawer()` / `closeDrawer()`；
+- `#settings-drawer`（⚙ 齿轮 `#btn-settings`，图标不带文字）＝ 阅读与显示 / 编辑 / 链接三组偏好，`openSettingsDrawer()` / `closeSettingsDrawer()`。
 两者**互斥**（打开一个会先关掉另一个，否则两个遮罩叠在一起分不清）。
 新增「设置项」只需三处：`index.html` 加控件 → `state.settings` 加默认值 + `loadSettings()` 加解析
 → `renderSettingsEditor()` 加回填（它是「设置 → 控件」的唯一出口，两个抽屉打开时都会走它）。
@@ -57,13 +57,13 @@ markdownviewer/
 ### `js/app.js`（核心逻辑，= `src/` 拼接产物）
 | 区域 | 主要函数 / 变量 |
 |---|---|
-| 主题系统 | `THEMES`、`COLOR_DEFS`、`BASE_COLORS`、`applyTheme`、`saveThemeToStorage` |
+| 主题系统 | `THEMES`、`COLOR_DEFS`、`BASE_COLORS`、`applyTheme`、`saveThemeToStorage`、`themeSlots`/`applyThemeSlot`/`toggleAppearance`/`renderAppearanceSwitch` |
 | 导出 PDF 主题 | `PDF_LAYOUT_DEFS/DEFAULTS`、`normalizePdfLayout`、`buildPdfCss`、`buildPdfDocumentHtml`、`exportCurrentPdf`、`renderPdfLayoutEditor`、`refreshPdfPreview`、`generatePdfPreview`（硬约束见 §5.1、§6.16） |
 | 阅读设置 | `loadSettings`、`saveSettings`、`applySettings`（正文字号/代码字号/行内代码字号/图片背景/阅读宽度） |
 | 阅读现场 | `loadReadingState`、`saveReadingState`、`restoreLastSessionDocument`、`rememberCurrentReadingPosition`、`loadSidebarWidth`/`applySidebarWidth`、`loadExpandedFolders`/`saveExpandedFolders`、`updateOutlineActive`、`toggleDarkMode`（见 §6.23） |
 | 文件系统 | `indexFiles`、`indexWrappedFiles`、`openFile`、`getFreshFile` |
 | 文件树 | `buildTree`、`renderTree`、`renderNode` |
-| 全文搜索 | `performContentSearch`、`renderSearchResults`、`buildSearchDirTree`、`countSearchDirHits` —— 结果**按目录归类**（目录树 → 文件 → 命中行）；目录收起态存 `state.searchCollapsedDirs`（存「收起」因为默认展开）、文件展开态存 `state.searchExpandedFiles`；结果每次整块重建 `innerHTML`，所以状态**必须放 state**（见 §6.22） |
+| 全文搜索 | `performContentSearch`、`renderSearchResults`、`buildSearchDirTree`、`countSearchDirHits` —— 结果**按目录归类**（目录→文件→命中行），收起态必须放 `state`（结果整块重建，见 §6.22） |
 | 侧边栏 / 大纲 | `renderOutline`、`setSidebarTab`、`toggleSidebar`、`toggleToolbar` |
 | Markdown 渲染 | `builtinMarkdown`、`builtinInline`、`builtinParseList`、`highlightCode`、`highlightWithRules`、`getSyntaxRules` |
 | 图片 | `extractHtmlImages`、`resolveImageSrc`、`restoreHtmlImages`（`restoreHtmlImages_broken` 是死代码，勿参照）、`openImageLightbox`/`closeImageLightbox`（见 §6.6） |
@@ -119,7 +119,7 @@ markdownviewer/
 { className: 'symbol',   pattern: /[><+*()@!~=|&;{}\[\]:?]/ }  // < > 本身 = 符号色
 ```
 
-- 分工原理：用 lookbehind 让规则只在「尖括号内部」生效，无需真配对解析（`<` 处 `(?<=<)` 不成立 → 符号色，内容处成立 → 变量色）。内容类必须排除空白（`[^\s<>]+`），否则 `echo a > x && echo b > y` 会把两个 `>` 之间整段染成变量色；写成 `[^\s<>]+` 后 `<<EOF`、`2>&1` 自然不匹配。
+- 分工原理：用 lookbehind 让规则只在「尖括号内部」生效，无需真配对解析。内容类必须排除空白（`[^\s<>]+`），否则 `echo a > x && echo b > y` 会把两个 `>` 之间整段染成变量色（`<<EOF`、`2>&1` 因此自然不匹配）。
 - 用的都是 lookbehind/lookahead（**非捕获**），不破坏约束 1 的 `m[i+1]` 对齐。YAML 的 `<变量>` 与 bash 同色靠**同一个 `className`**（`hljs-variable` → `var(--md-variable)`），不在 YAML 侧另写颜色；已知代价：值里内嵌 XML 会把标签名染成变量色，可接受。
 
 ### 4.2 注册与加载
@@ -497,9 +497,8 @@ logo 在 `3.97–16.93mm`（水平 `195.00–207.96mm`），**正文起点仍是
 4. **logo 必须内联成 data URL**：导出时 HTML 写到临时文件、以 `file://` 打开，相对路径取不到（与正文图片同理，走 `loadPdfLogo`）。
 5. **必须优雅降级**：`file://` 下 `fetch` 被拦截 → 读不到就**不印水印**（回调 `null`），绝不抛错或阻断导出；
    放不下（宽 < 4mm）时走同一条路径，且**连同 `@page :first` 一起不出**，版面回到与「从来没有水印」完全一致。
-6. 素材：只用 `hutao-logo-300.jpg`（300×300，base64 34KB）；原图 `hutao.jpg`（base64 169KB）只在小图缺失时回退 + `downscaleLogoBlob`（不是死代码）。**改素材时两个文件都要更新**，小图用系统工具重生成，不引入构建步骤。
+6. 素材：只用 `hutao-logo-300.jpg`（300×300，base64 34KB）；原图 `hutao.jpg`（169KB）只在小图缺失时回退 + `downscaleLogoBlob`。**改素材时两个文件都要更新**，小图用系统工具重生成，不引入构建步骤。
 7. **三处调用点都要带 logo**（`exportCurrentPdf`、`refreshPdfPreview`、`generatePdfPreview`），否则会出现「预览没有、导出才有」。
-
 
 **量测方法**（真渲染 + 解析 PDF 内容流，Python 标准库 `zlib` 即可，无需第三方库）：
 
@@ -588,7 +587,7 @@ server ntp1.aliyun.com iburst
    用渲染宽度覆盖后结果等价、更准确。
 
 `max-width: 100%` 仍然保留 → 导出容器更窄时图依旧等比缩小，不会溢出。
-实测（无头 Edge）：宽容器 + 固定 852px → 852×170；窄容器 + 固定 852px → 300×60（2000:400 = 5:1，比例不变）。
+实测（无头 Edge）：宽容器 → 852×170；窄容器 → 300×60（2000:400 = 5:1，比例不变）。
 
 ### 6.20 插入按「行」还是按「块」由 `resolveInsertAnchor()` 一处决定；改 li 的 DOM 前先想子树
 
@@ -642,7 +641,7 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 全文搜索结果按**目录归类**成树：目录 → 文件 → 命中行（`buildSearchDirTree` / `renderSearchResults`）。
 三个要点：
 
-1. **目录节点 `path` 统一带结尾斜杠**（根为 `''`）—— 它就是展开状态的 key，不带斜杠会让 `a/` 与 `a` 变成两个 key、收起状态记不回来。
+1. **目录节点 `path` 统一带结尾斜杠**（根为 `''`）—— 它是展开状态的 key，缺斜杠会让 `a/` 与 `a` 记成两个 key。
 2. **状态存「收起」而非「展开」**（`state.searchCollapsedDirs`）：目录**默认展开**（一出现就把结果藏起来会让人以为没搜到），且新搜索 Set 为空自然全展开；文件组沿用 `searchExpandedFiles`（存展开、默认收起），方向相反别抄错。
 3. **根目录不画头**，直接铺它的子目录与文件；同级目录按 `localeCompare('zh-CN')` 排序，文件保持结果原序。
 
@@ -665,9 +664,10 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 
 **两个宽度都是 CSS 变量，不要写死 px**：`--sidebar-width`（`.sidebar` width）、`--md-reading-width`（`.markdown-body` max-width，0 = 占满 → JS 写 `none`）。`normalizeReadingWidth` / `loadSidebarWidth` 必须**显式判空**（`Number('')`、`Number(null)` 都是 `0`；侧栏判 `raw == null || raw === ''`），否则没存过的用户被当成 0 → 夹到下限 200。
 
-**一键深色**：`#btn-toggle-dark` → `toggleDarkMode()` 翻转 `state.theme.isDark` 后走 `applyTheme()`
-（`data-app-theme` 属性的唯一写入点仍是 `applyTheme`，不要在按钮里自己设属性）。深色是**整个应用**的变化
-（工具栏/侧栏/正文背景），所以主题抽屉里那个开关的文案是「深色界面」，不要退回「深色文档背景」。
+**浅色 / 深色各记一套主题（主题槽）**：`state.themeSlots = { light, dark }`，「⇄ 一键切换」（`toggleAppearance()`）=
+应用**另一个**槽；**不能只翻 `isDark`** —— 那会留下「亮色代码块 + 深色界面」的混搭。槽由 `setTheme()` / `saveCurrentTheme()`
+经 `rememberThemeSlot()` 写回，key `markdown-viewer-theme-slots`（两槽同写；坏数据回落预设并纠正 `isDark`）。刷新点只有
+`renderAppearanceSwitch()`（由 `applyTheme()` 调用）；`data-app-theme` 的唯一写入点仍是 `applyTheme()`，不要在按钮里自己设属性。
 
 ### 6.24 编辑模式：分块 / 整页，分发只有 `startEditForTarget()` 一处（v1.1.26）
 

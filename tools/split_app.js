@@ -341,6 +341,10 @@ function cmdCheckAll() {
     //   于是原先的「最后一个字段」补了逗号 —— 原文一字未动，只是行尾多了 `,`。
     /^\s{6}openInternalLinksInNewTab: false$/,
     /^\s{10}openInternalLinksInNewTab: parsed\.openInternalLinksInNewTab === true$/,
+    // v1.1.28 主题槽：「一键深色（v1.1.25）」那两行注释随 toggleDarkMode 语义改写而更新
+    //   （现在不是「只翻转 isDark」，而是应用另一个主题槽里的主题），原措辞已不成立。
+    /^\s{2}\/\/ ---------- 一键深色（v1\.1\.25） ----------$/,
+    /^\s{2}\/\/ 只翻转 isDark（不动配色方案），等价于主题抽屉里的那个复选框，但一次点击完成。$/,
   ];
   // 整函数重写的白名单：当一次修改是「整段重写」某个函数而不是改几行时，
   // 逐行白名单会膨胀到几十条、失去审计意义。这里按「函数体范围」放行：
@@ -370,6 +374,20 @@ function cmdCheckAll() {
     'exportCurrentPdf',
     'refreshPdfPreview',
     'generatePdfPreview',
+    // v1.1.28 主题槽（light/dark 各记一套主题 + 一键切换）：
+    //   · toggleDarkMode 从「只翻 isDark」改成 applyThemeSlot 的别名；
+    //   · renderThemePresets 改为 optgroup 分组（浅色 / 深色 / 其它）；
+    //   · saveCurrentTheme / setTheme 增删了主题槽记忆与 #theme-dark-toggle 的读写；
+    //   · renderThemeEditor 不再回填那个已删除的复选框，改为刷新外观切换条；
+    //   · bindThemeDrawerEvents 删掉 #theme-dark-toggle 的 change 监听、新增三个外观按钮绑定。
+    // 这些函数是整段重写（不是零散修补），逐行登记既啰嗦又失去审计意义 —— 整函数放行。
+    'updateDarkModeButton',
+    'toggleDarkMode',
+    'renderThemePresets',
+    'setTheme',
+    'saveCurrentTheme',
+    'renderThemeEditor',
+    'bindThemeDrawerEvents',
   ];
   const rewrittenRanges = REWRITTEN_FUNCS.map(function (name) {
     const re = new RegExp('^\\s*(?:async\\s+)?function ' + name + '\\s*\\(');

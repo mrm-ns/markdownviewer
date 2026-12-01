@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.27">
+  <link rel="stylesheet" href="css/style.css?v=1.1.28">
 
   
   
@@ -155,7 +155,7 @@
     <div class="drawer-mask" id="drawer-mask"></div>
     <div class="drawer-panel">
       <div class="drawer-header">
-        <h2>🎨 主题配色定制</h2>
+        <h2>🎨 主题</h2>
         <button id="btn-close-theme" class="btn-icon" aria-label="关闭">✕</button>
       </div>
 
@@ -168,79 +168,62 @@
 
         <!-- 代码块配色面板 -->
         <div id="code-theme-panel">
+          <!-- 外观模式（v1.1.28）：浅色 / 深色各记住一套主题，一键切换在两者之间来回。
+               以前只有一个「深色界面」复选框，翻转 isDark 却不换配色 ——
+               亮色主题翻成深色界面后代码块仍是亮色，看着像没生效。 -->
           <div class="form-row">
-            <label for="theme-preset">预设主题</label>
+            <span class="form-row-label">外观模式</span>
+            <div class="appearance-switch" id="appearance-switch" role="group" aria-label="外观模式">
+              <button type="button" id="appearance-light" class="appearance-btn" aria-pressed="false">☀️ 浅色</button>
+              <button type="button" id="appearance-dark" class="appearance-btn" aria-pressed="false">🌙 深色</button>
+              <button type="button" id="btn-toggle-appearance" class="appearance-toggle btn" title="在浅色 / 深色主题之间切换（顶栏的 ☀️/🌙 按钮同样可用）">⇄ 一键切换</button>
+            </div>
+            <div class="appearance-hint" id="appearance-hint">浅色与深色各记住一套主题，切换时整体换色。</div>
+          </div>
+
+          <div class="form-row">
+            <label for="theme-preset">主题预设</label>
             <select id="theme-preset">
-              <option value="github-light">GitHub Light</option>
-              <option value="github-dark">GitHub Dark</option>
-              <option value="atom-one-dark">Atom One Dark</option>
-              <option value="dracula">Dracula</option>
-              <option value="solarized-light">Solarized Light</option>
-                <option value="keepalived">Keepalived Config</option>
-              <option value="custom">自定义</option>
+              <optgroup label="☀️ 浅色主题">
+                <option value="github-light">GitHub Light</option>
+                <option value="solarized-light">Solarized Light</option>
+              </optgroup>
+              <optgroup label="🌙 深色主题">
+                <option value="github-dark">GitHub Dark</option>
+                <option value="atom-one-dark">Atom One Dark</option>
+                <option value="dracula">Dracula</option>
+                <option value="keepalived">Keepalived</option>
+              </optgroup>
+              <optgroup label="其它">
+                <option value="custom">自定义（当前配色）</option>
+              </optgroup>
             </select>
+            <div class="pdf-preview-hint">
+              浅色主题会把界面切成浅色、深色主题切成深色，选中的主题会记在该模式的槽位里；
+              「☀️ / 🌙」按钮或「⇄ 一键切换」在两者之间来回，各自保留上次选的主题。
+            </div>
           </div>
 
-          <div class="form-row">
-            <label class="switch-label">
-              <input type="checkbox" id="theme-dark-toggle">
-              <span>深色界面（工具栏 / 侧栏 / 正文背景一起变深）</span>
-            </label>
-          </div>
+          <details class="drawer-section" id="theme-color-section">
+            <summary>🎛 逐项配色与高级 CSS（可选）</summary>
+            <div class="form-row">
+              <span class="form-row-label">代码块配色</span>
+              <div id="color-editor" class="color-editor"></div>
+            </div>
 
-          <div class="form-row">
-            <label for="text-size">正文字号（px）</label>
-            <input type="number" id="text-size" min="12" max="40" step="1" value="16">
-          </div>
-
-          <div class="form-row">
-            <label for="code-size">代码块字号（px）</label>
-            <input type="number" id="code-size" min="10" max="40" step="0.5" value="13.5">
-          </div>
-
-          <div class="form-row">
-            <label for="inline-code-size">行内代码字号（px）</label>
-            <input type="number" id="inline-code-size" min="10" max="40" step="0.5" value="12">
-          </div>
-
-          <div class="form-row">
-            <label class="switch-label">
-              <input type="checkbox" id="comment-italic-toggle">
-              <span>代码块注释使用斜体</span>
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label class="switch-label">
-              <input type="checkbox" id="image-background-toggle">
-              <span>给图片加背景色（避免透明图在暗色主题下看不清）</span>
-            </label>
-          </div>
-
-          <div class="form-row">
-            <label for="image-background-color">图片背景色</label>
-            <input type="color" id="image-background-color" value="#ffffff">
-          </div>
-
-          <div class="form-row">
-            <span class="form-row-label">代码块配色</span>
-            <div id="color-editor" class="color-editor"></div>
-          </div>
-
-          <div class="form-row">
-            <label for="custom-css">高级 CSS（可选，可针对具体语言覆盖）</label>
-            <textarea id="custom-css" rows="5" placeholder="例如：&#10;.markdown-body .language-python .hljs-keyword { color: #ff0000; }&#10;.markdown-body .language-js .hljs-string { color: #00aa00; }"></textarea>
-          </div>
+            <div class="form-row">
+              <label for="custom-css">高级 CSS（可选，可针对具体语言覆盖）</label>
+              <textarea id="custom-css" rows="5" placeholder="例如：&#10;.markdown-body .language-python .hljs-keyword { color: #ff0000; }&#10;.markdown-body .language-js .hljs-string { color: #00aa00; }"></textarea>
+            </div>
+          </details>
 
           <div class="drawer-actions">
-            <div class="drawer-actions">
-              <button id="btn-save-theme" class="btn">💾 保存主题</button>
-              <button id="btn-export" class="btn">导出主题</button>
-              <button id="btn-import" class="btn">导入主题</button>
-              <button id="btn-reset-theme" class="btn">恢复预设</button>
-              <button id="btn-copy-theme" class="btn">复制 JSON</button>
-              <button id="btn-download-theme" class="btn btn-primary">下载主题 JSON</button>
-            </div>
+            <button id="btn-save-theme" class="btn">💾 保存主题</button>
+            <button id="btn-export" class="btn">导出主题</button>
+            <button id="btn-import" class="btn">导入主题</button>
+            <button id="btn-reset-theme" class="btn">恢复预设</button>
+            <button id="btn-copy-theme" class="btn">复制 JSON</button>
+            <button id="btn-download-theme" class="btn btn-primary">下载主题 JSON</button>
           </div>
         </div>
 
@@ -289,52 +272,93 @@
       </div>
 
       <div class="drawer-body">
-        <div class="form-row">
-          <label for="edit-mode-select">编辑模式</label>
-          <select id="edit-mode-select">
-            <option value="block">分块编辑（点哪块改哪块，默认）</option>
-            <option value="page">整页编辑（编辑整篇源码）</option>
-          </select>
-          <div class="pdf-preview-hint">
-            只决定「正文右键 → ✏️ 编辑」打开哪个编辑面：分块编辑只改选中的那一块，
-            整页编辑弹出整篇源码（Ctrl+S 保存 / Esc 取消）。
-            顶栏的「✏️ 整页编辑」按钮在两种模式下都能直接整页编辑。
-            复制 / 缩进 / 插入 / 删除等其它右键项不受影响。
+        <!-- 设置抽屉只放「行为 / 显示偏好」；配色、预设、高级 CSS 留在 🎨 主题抽屉。
+             v1.1.28：阅读类设置（字号 / 注释斜体 / 图片背景）从主题抽屉搬到这里 ——
+             它们本来就是阅读偏好，和「阅读宽度」「编辑模式」放在一起才找得到。 -->
+        <div class="settings-group">
+          <div class="settings-group-title">📖 阅读与显示</div>
+          <div class="form-row">
+            <label for="text-size">正文字号（px）</label>
+            <input type="number" id="text-size" min="12" max="40" step="1" value="16">
+          </div>
+          <div class="form-row">
+            <label for="code-size">代码块字号（px）</label>
+            <input type="number" id="code-size" min="10" max="40" step="0.5" value="13.5">
+          </div>
+          <div class="form-row">
+            <label for="inline-code-size">行内代码字号（px）</label>
+            <input type="number" id="inline-code-size" min="10" max="40" step="0.5" value="12">
+          </div>
+          <div class="form-row">
+            <label class="switch-label">
+              <input type="checkbox" id="comment-italic-toggle">
+              <span>代码块注释使用斜体</span>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="switch-label">
+              <input type="checkbox" id="image-background-toggle">
+              <span>给图片加背景色（避免透明图在暗色主题下看不清）</span>
+            </label>
+          </div>
+          <div class="form-row">
+            <label for="image-background-color">图片背景色</label>
+            <input type="color" id="image-background-color" value="#ffffff">
+          </div>
+          <div class="form-row">
+            <label for="reading-width">阅读宽度</label>
+            <select id="reading-width">
+              <option value="760">窄（760px）</option>
+              <option value="900">标准（900px，默认）</option>
+              <option value="1100">宽（1100px）</option>
+              <option value="1400">很宽（1400px）</option>
+              <option value="0">占满窗口</option>
+            </select>
+            <div class="pdf-preview-hint">
+              只影响阅读时的正文栏宽度（长行更好读）；导出的 HTML / PDF 版式不受影响。
+            </div>
           </div>
         </div>
-        <div class="form-row">
-          <label for="reading-width">阅读宽度</label>
-          <select id="reading-width">
-            <option value="760">窄（760px）</option>
-            <option value="900">标准（900px，默认）</option>
-            <option value="1100">宽（1100px）</option>
-            <option value="1400">很宽（1400px）</option>
-            <option value="0">占满窗口</option>
-          </select>
-          <div class="pdf-preview-hint">
-            只影响阅读时的正文栏宽度（长行更好读）；导出的 HTML / PDF 版式不受影响。
-            正文字号仍在「🎨 主题 → 阅读设置」里。
+
+        <div class="settings-group">
+          <div class="settings-group-title">✏️ 编辑</div>
+          <div class="form-row">
+            <label for="edit-mode-select">编辑模式</label>
+            <select id="edit-mode-select">
+              <option value="block">分块编辑（点哪块改哪块，默认）</option>
+              <option value="page">整页编辑（编辑整篇源码）</option>
+            </select>
+            <div class="pdf-preview-hint">
+              只决定「正文右键 → ✏️ 编辑」打开哪个编辑面：分块编辑只改选中的那一块，
+              整页编辑弹出整篇源码（Ctrl+S 保存 / Esc 取消）。
+              顶栏的「✏️ 整页编辑」按钮在两种模式下都能直接整页编辑。
+              复制 / 缩进 / 插入 / 删除等其它右键项不受影响。
+            </div>
           </div>
         </div>
-        <div class="form-row">
-          <label class="switch-label">
-            <input type="checkbox" id="open-external-links-new-tab-toggle">
-            <span>外部链接在新窗口打开</span>
-          </label>
-          <div class="pdf-preview-hint">
-            只影响正文里的外部链接（http / https / mailto / tel）。
-            按住 Ctrl / ⌘ / Shift 点击时仍按浏览器原生行为（默认就在新标签页打开）。
+
+        <div class="settings-group">
+          <div class="settings-group-title">🔗 链接</div>
+          <div class="form-row">
+            <label class="switch-label">
+              <input type="checkbox" id="open-external-links-new-tab-toggle">
+              <span>外部链接在新窗口打开</span>
+            </label>
+            <div class="pdf-preview-hint">
+              只影响正文里的外部链接（http / https / mailto / tel）。
+              按住 Ctrl / ⌘ / Shift 点击时仍按浏览器原生行为（默认就在新标签页打开）。
+            </div>
           </div>
-        </div>
-        <div class="form-row">
-          <label class="switch-label">
-            <input type="checkbox" id="open-internal-links-new-tab-toggle">
-            <span>工作区文档链接在新窗口打开</span>
-          </label>
-          <div class="pdf-preview-hint">
-            工作区内的文档链接（含 #标题 锚点）会在新标签页打开，并自动定位到目标文档 / 标题。
-            新标签页靠「默认目录」恢复工作区，所以只在当前文件夹是默认目录时生效；
-            临时打开的文件夹会继续在应用内跳转（否则新标签页里没有文件可打开）。
+          <div class="form-row">
+            <label class="switch-label">
+              <input type="checkbox" id="open-internal-links-new-tab-toggle">
+              <span>工作区文档链接在新窗口打开</span>
+            </label>
+            <div class="pdf-preview-hint">
+              工作区内的文档链接（含 #标题 锚点）会在新标签页打开，并自动定位到目标文档 / 标题。
+              新标签页靠「默认目录」恢复工作区，所以只在当前文件夹是默认目录时生效；
+              临时打开的文件夹会继续在应用内跳转（否则新标签页里没有文件可打开）。
+            </div>
           </div>
         </div>
       </div>
@@ -408,6 +432,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.27"></script>
+  <script src="app.js?v=1.1.28"></script>
 </body>
 </html>
