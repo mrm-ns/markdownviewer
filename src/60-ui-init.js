@@ -69,6 +69,7 @@
     bindFileOpenEvents();
     bindThemeDrawerEvents();
     bindReadingSettingsEvents(); // 设置抽屉：阅读与显示（字号/注释斜体/图片背景）
+    bindSettingsSectionEvents(); // 设置抽屉：分组折叠（记 localStorage）+ PDF 区首次展开时刷预览
     bindSidebarEvents();
     bindSidebarMenuEvents();
     bindContentMenuEvents();
@@ -301,9 +302,6 @@
     const fileInput = document.getElementById('file-input');
     const folderInput = document.getElementById('folder-input');
     const themeInput = document.getElementById('theme-input');
-    document.getElementById('btn-theme').addEventListener('click', openDrawer);
-    document.getElementById('btn-close-theme').addEventListener('click', closeDrawer);
-    document.getElementById('drawer-mask').addEventListener('click', closeDrawer);
 
     // 设置抽屉（标题栏齿轮）：开合 + 里面的行为开关
     const btnSettings = document.getElementById('btn-settings');
@@ -662,12 +660,8 @@
         }
       });
 
-      // 主题编辑器模式切换
-      var themeModeCode = document.getElementById('theme-mode-code');
-      var themeModePdf = document.getElementById('theme-mode-pdf');
-      if (themeModeCode) themeModeCode.addEventListener('click', function () { setThemeMode('code'); });
-      if (themeModePdf) themeModePdf.addEventListener('click', function () { setThemeMode('pdf'); });
-
+      // v1.1.29：主题 / PDF 不再是互斥的两个 tab，而是设置抽屉里的两个折叠区 ——
+      // 两个面板同时存在于 DOM 里（都没有 hidden），不需要模式切换逻辑。
       // 恢复 PDF 默认主题（配色 + 版式一起）
       var resetPdfBtn = document.getElementById('btn-reset-pdf-colors');
       if (resetPdfBtn) {
@@ -834,6 +828,19 @@
   }
 
   // 搜索框 / 侧边栏切换 / 搜索结果点击
+  function bindSettingsSectionEvents() {
+    // 每个设置分组都是 <details>：展开 / 收起时把 5 个布尔值整体写回 localStorage。
+    // toggle 事件不冒泡，只能逐个挂；节点在页面里是静态的，不需要事件委托。
+    var groups = document.querySelectorAll('#settings-drawer .settings-group[data-settings-section]');
+    Array.prototype.forEach.call(groups, function (group) {
+      group.addEventListener('toggle', function () {
+        saveSettingsSections();
+        // PDF 样式预览在「收起时」不渲染（省一次构建），所以首次展开要补一次
+        if (group.open && group.getAttribute('data-settings-section') === 'pdf') refreshPdfPreview();
+      });
+    });
+  }
+
   function bindSidebarEvents() {
     const searchBox = document.getElementById('search-box');
     const searchModeSelect = document.getElementById('search-mode');
@@ -2042,7 +2049,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.28)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.29)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();
@@ -2052,6 +2059,7 @@
     // 那一刻控件显示的是 HTML 里的默认值而不是用户存过的值（打开抽屉时才纠正）。
     // 这里在绑定事件前先同步一次，保证控件与真实设置一致。
     renderSettingsEditor();
+    restoreSettingsSections();   // v1.1.29：恢复设置分组的展开 / 收起态（HTML 里默认全部收起，不写 open）
     loadUserThemes();
     renderThemePresets();
     loadPdfColors();

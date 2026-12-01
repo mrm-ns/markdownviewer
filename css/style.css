@@ -1557,25 +1557,54 @@ body.sidebar-collapsed .sidebar-resizer {
   color: var(--muted);
 }
 
-/* 设置抽屉分组：阅读与显示 / 编辑 / 链接分区，一屏看得清 */
+/* 设置抽屉分组（v1.1.29）：每个分组是一个 <details>，点标题栏展开 / 收起。
+   收起的组只占一行标题，抽屉首屏不会被长表单淹没。
+   注意箭头用 ::after 放在右侧：<summary> 用 flex 布局，::before 会挤在文字前面。 */
 .settings-group {
-  margin-bottom: 18px;
-  padding-bottom: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 4px;
   border-bottom: 1px solid var(--drawer-border);
 }
 
 .settings-group:last-child {
   margin-bottom: 0;
-  padding-bottom: 0;
   border-bottom: none;
 }
 
-.settings-group-title {
-  margin-bottom: 12px;
-  font-size: 12px;
+.settings-group > summary.settings-group-title {
+  display: flex;
+  align-items: center;
+  padding: 9px 10px;
+  margin-bottom: 4px;
+  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
+  color: var(--app-fg);
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.settings-group > summary.settings-group-title:hover {
+  background: var(--btn-hover);
+}
+
+.settings-group > summary.settings-group-title::-webkit-details-marker {
+  display: none;
+}
+
+.settings-group > summary.settings-group-title::after {
+  content: '▾';
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 11px;
   color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.settings-group[open] > summary.settings-group-title::after {
+  transform: rotate(180deg);
 }
 
 /* 折叠区：逐项配色与高级 CSS 默认收起，抽屉首屏只留常用项 */

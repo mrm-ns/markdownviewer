@@ -388,6 +388,15 @@ function cmdCheckAll() {
     'saveCurrentTheme',
     'renderThemeEditor',
     'bindThemeDrawerEvents',
+    // v1.1.29「🎨 主题」并入「⚙ 设置」抽屉：
+    //   · openDrawer / closeDrawer 从「操作 #theme-drawer」改成转调设置抽屉（别名保留）；
+    //   · openSettingsDrawer 补上主题 / PDF 编辑器的回填与按需刷新 PDF 预览。
+    // 同样是整段重写 —— 整函数放行。
+    'openDrawer',
+    'closeDrawer',
+    'openSettingsDrawer',
+    // setThemeMode：不再有 tab，只有 tab 按钮存在时才切面板 hidden（避免把折叠区变空白）
+    'setThemeMode',
   ];
   const rewrittenRanges = REWRITTEN_FUNCS.map(function (name) {
     const re = new RegExp('^\\s*(?:async\\s+)?function ' + name + '\\s*\\(');

@@ -6,6 +6,24 @@
 
 ---
 
+## [v1.1.29] - 2026-11-14
+### 新增
+- 设置抽屉的每个分类改为**可折叠区块**（`<details class="settings-group" data-settings-section>`）：主题与配色 / 导出 PDF 主题 / 阅读与显示 / 编辑 / 链接，**默认全部收起**（点标题展开，箭头随状态旋转），打开设置先看到 5 行分类标题而不是一长串控件
+- 折叠状态写入 localStorage（`markdown-viewer-settings-sections`），刷新后保持上次的展开组合；`pdf` 分区展开时自动刷新预览
+- 「🎨 主题」抽屉并入设置：工具栏只剩 ⚙ 一个入口，主题、PDF 主题与阅读/编辑/链接设置同处一栏
+### 优化
+- 主题与 PDF 两块不再用 tab 互斥切换（旧 `#theme-mode-code` / `#theme-mode-pdf` 已移除），改为各自占一个折叠区，一次能同时看到「外观模式」和「导出 PDF 版式」
+- `openDrawer()` / `closeDrawer()` 保留为 `openSettingsDrawer()` / `closeSettingsDrawer()` 的别名，旧调用点全部零改动；`setThemeMode()` 改为「仅当 tab 按钮存在时才切面板 hidden」，新布局下不再把展开区清空
+- 清掉三条对已删除节点的裸解引用（`btn-theme` / `btn-close-theme` / `drawer-mask`），否则打开设置会抛 TypeError
+- 逐项配色与自定义 CSS 收进折叠区（`#theme-color-section`），默认不展开；主题操作按钮合并为**一组** `.drawer-actions`（原来嵌套了两层）
+
+### 说明
+- 主题、配色、PDF、阅读、编辑、链接的所有控件 id 与渲染函数**全部未变**，`renderThemeEditor()` / `renderSettingsEditor()` / `renderPdfLayoutEditor()` 无需改动
+- 自测 75 项（`C:/Users/pc/AppData/Local/Temp/v1129_verify.js`）：抽屉结构、折叠状态真跑（save/restore/坏 JSON）、旧 id 零引用、CSS 选择器；反向验证（把 `node.open = map[key] === true` 改成 `node.open = true`）能抓出 1 条失败
+- 旧 localStorage 里的 `markdown-viewer-theme-mode` 键不再使用（没有 tab 了），保留不读；分组展开态是新增键，首次打开五个分组**全部收起**（HTML 里不再写 `open` 属性），之后按用户上次的展开组合恢复
+- **新增 `TASKLIST.md`（工作区待办清单）**：集中罗列后续版本要做的功能（v1.1.30 界面控件美化 / v1.1.31 表格单元格就地编辑 / v1.1.32 右键插入表格与注释块 / v1.1.33 插入菜单重排），每条按代码实况写清必读小节与关键位置；规则是**一次只做一项，做完就把该条删掉**（不留「已完成」，历史看本文件）。属开发文档，`packup.py` 白名单天然不入便携包；`AGENTS.md` 新增 §0 指向它。
+- **`AGENTS.md` 精简 4452 字节（65229 → 60777）**：删掉 §6.16 的 PDF 内容流量测表与负偏移复盘、§6.15 的实现方案对比论证、§7 里已弃用工具 bsk 的整段说明、§4.1 的 lookbehind 分色范例、§6.8 的 bindEvents 代码块、§6.4 的旧行为复盘，并把 §6.15 / §6.16 / §6.22 压成结论式 —— 只留「改代码前必须知道的事」，注入预算从仅剩 15 字节回到 4.4KB 余量。
+
 ## [v1.1.28] - 2026-11-14
 ### 新增
 - **主题抽屉新增「外观模式」切换条**：`☀️ 浅色` / `🌙 深色` 直接指定目标外观，`⇄ 一键切换` 在两者间来回；高亮由 `renderAppearanceSwitch()` 按当前主题回填（`aria-pressed` + `.active`），下方提示同时给出两个槽当前用的主题名。

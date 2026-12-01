@@ -7057,14 +7057,20 @@
     } catch (e) {
       // ignore
     }
-    const codePanel = document.getElementById('code-theme-panel');
-    const pdfPanel = document.getElementById('pdf-theme-panel');
-    if (codePanel) codePanel.hidden = state.themeMode !== 'code';
-    if (pdfPanel) pdfPanel.hidden = state.themeMode !== 'pdf';
+    // v1.1.29 起不再有「代码块配色 / 导出PDF配色」两个 tab：两块各是一个折叠区、同时存在于
+    // DOM 里，`hidden` 切换会把展开的折叠区变成空白。所以这里只在 tab 按钮确实存在时才切
+    // `hidden`（现在没有），否则只记住模式 —— 避免将来有人调用一次把面板永久藏起来。
     const codeBtn = document.getElementById('theme-mode-code');
     const pdfBtn = document.getElementById('theme-mode-pdf');
-    if (codeBtn) codeBtn.classList.toggle('active', state.themeMode === 'code');
-    if (pdfBtn) pdfBtn.classList.toggle('active', state.themeMode === 'pdf');
+    const tabsExist = !!(codeBtn || pdfBtn);
+    if (tabsExist) {
+      const codePanel = document.getElementById('code-theme-panel');
+      const pdfPanel = document.getElementById('pdf-theme-panel');
+      if (codePanel) codePanel.hidden = state.themeMode !== 'code';
+      if (pdfPanel) pdfPanel.hidden = state.themeMode !== 'pdf';
+      if (codeBtn) codeBtn.classList.toggle('active', state.themeMode === 'code');
+      if (pdfBtn) pdfBtn.classList.toggle('active', state.themeMode === 'pdf');
+    }
     // 切到 PDF 面板时渲染一次样式预览（面板隐藏时 refreshPdfPreview 会直接跳过）
     if (state.themeMode === 'pdf') refreshPdfPreview();
   }
@@ -7075,21 +7081,16 @@
     return '#cccccc';
   }
 
+  // v1.1.29：「🎨 主题」抽屉已并入「⚙ 设置」抽屉（主题配色是设置里的第一个折叠区）。
+  // openDrawer / closeDrawer 保留为别名 —— 顶栏按钮、快捷键、旧调用点都还在用这两个名字，
+  // 只保留一个抽屉后它们全部指向同一处，行为天然一致；不要直接删掉这两个名字，
+  // 否则任何一处漏改的调用都会抛 TypeError（在 addEventListener 回调里抛错会中断后续绑定）。
   function openDrawer() {
-    closeSettingsDrawer();   // 两个右侧抽屉互斥，避免叠在一起
-    document.getElementById('theme-drawer').classList.add('open');
-    document.getElementById('theme-drawer').setAttribute('aria-hidden', 'false');
-    setThemeMode(state.themeMode);
-    // renderThemeEditor() 内部会调 renderAppearanceSwitch()，所以抽屉一打开
-    // 「☀️ 浅色 / 🌙 深色」的 active 态与槽名提示就是最新的（v1.1.28）
-    renderThemeEditor();
-    renderPdfThemeEditor();
-    renderSettingsEditor();
+    openSettingsDrawer();
   }
 
   function closeDrawer() {
-    document.getElementById('theme-drawer').classList.remove('open');
-    document.getElementById('theme-drawer').setAttribute('aria-hidden', 'true');
+    closeSettingsDrawer();
   }
 
   // ---------- 设置抽屉（标题栏齿轮按钮打开） ----------
@@ -7103,6 +7104,13 @@
     // 设置抽屉里也放了「阅读类」控件与明暗入口（v1.1.28 的重整）：
     // 明暗二选一不管最终落在哪个抽屉，打开时都刷一次（逐个判空，控件不存在时无副作用）
     renderAppearanceSwitch();
+    // v1.1.29：主题配色 / PDF 主题也在这个抽屉的折叠区里，所以主题与 PDF 编辑器同样要回填，
+    // 否则折叠区展开后是上一次渲染留下的旧值（甚至是空壳）。
+    renderThemeEditor();
+    renderPdfThemeEditor();
+    // PDF 面板不再有 tab 常显切换，只在它那一格展开时刷样式预览（收起时渲染纯属浪费）
+    const pdfSection = document.querySelector('#settings-drawer .settings-group[data-settings-section="pdf"]');
+    if (pdfSection && pdfSection.open) refreshPdfPreview();
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
   }
@@ -7112,6 +7120,45 @@
     if (!drawer) return;
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
+  }
+
+  // ---------- 设置抽屉的分组折叠状态（v1.1.29） ----------
+  // 每个设置分组是一个 <details data-settings-section="…">：默认展开与否写在 HTML 的 open 属性里，
+  // 用户手动展开 / 收起后把这 5 个布尔值整份写进 localStorage（只有 5 个键，整体覆盖比逐键 diff 简单可靠）。
+  // 只存「当前展开态」而不是「收起的集合」：新加的设置组不在存档里 → 保持 HTML 的默认态，不会莫名折叠。
+  var SETTINGS_SECTIONS_KEY = 'markdown-viewer-settings-sections';
+
+  function settingsSectionNodes() {
+    return Array.prototype.slice.call(
+      document.querySelectorAll('#settings-drawer .settings-group[data-settings-section]')
+    );
+  }
+
+  function saveSettingsSections() {
+    var map = {};
+    settingsSectionNodes().forEach(function (node) {
+      var key = node.getAttribute('data-settings-section');
+      if (key) map[key] = node.open === true;
+    });
+    try {
+      localStorage.setItem(SETTINGS_SECTIONS_KEY, JSON.stringify(map));
+    } catch (e) {
+      // ignore（隐私模式 / 配额满：折叠状态丢一次不影响功能）
+    }
+  }
+
+  function restoreSettingsSections() {
+    var map = null;
+    try {
+      map = JSON.parse(localStorage.getItem(SETTINGS_SECTIONS_KEY) || 'null');
+    } catch (e) {
+      map = null;
+    }
+    if (!map || typeof map !== 'object') return;
+    settingsSectionNodes().forEach(function (node) {
+      var key = node.getAttribute('data-settings-section');
+      if (key && Object.prototype.hasOwnProperty.call(map, key)) node.open = map[key] === true;
+    });
   }
 
   // 两个抽屉同时打开会叠在一起（都向右滑入、遮罩重叠，视觉上分不清在关哪个），
@@ -7192,6 +7239,7 @@
     bindFileOpenEvents();
     bindThemeDrawerEvents();
     bindReadingSettingsEvents(); // 设置抽屉：阅读与显示（字号/注释斜体/图片背景）
+    bindSettingsSectionEvents(); // 设置抽屉：分组折叠（记 localStorage）+ PDF 区首次展开时刷预览
     bindSidebarEvents();
     bindSidebarMenuEvents();
     bindContentMenuEvents();
@@ -7424,9 +7472,6 @@
     const fileInput = document.getElementById('file-input');
     const folderInput = document.getElementById('folder-input');
     const themeInput = document.getElementById('theme-input');
-    document.getElementById('btn-theme').addEventListener('click', openDrawer);
-    document.getElementById('btn-close-theme').addEventListener('click', closeDrawer);
-    document.getElementById('drawer-mask').addEventListener('click', closeDrawer);
 
     // 设置抽屉（标题栏齿轮）：开合 + 里面的行为开关
     const btnSettings = document.getElementById('btn-settings');
@@ -7785,12 +7830,8 @@
         }
       });
 
-      // 主题编辑器模式切换
-      var themeModeCode = document.getElementById('theme-mode-code');
-      var themeModePdf = document.getElementById('theme-mode-pdf');
-      if (themeModeCode) themeModeCode.addEventListener('click', function () { setThemeMode('code'); });
-      if (themeModePdf) themeModePdf.addEventListener('click', function () { setThemeMode('pdf'); });
-
+      // v1.1.29：主题 / PDF 不再是互斥的两个 tab，而是设置抽屉里的两个折叠区 ——
+      // 两个面板同时存在于 DOM 里（都没有 hidden），不需要模式切换逻辑。
       // 恢复 PDF 默认主题（配色 + 版式一起）
       var resetPdfBtn = document.getElementById('btn-reset-pdf-colors');
       if (resetPdfBtn) {
@@ -7957,6 +7998,19 @@
   }
 
   // 搜索框 / 侧边栏切换 / 搜索结果点击
+  function bindSettingsSectionEvents() {
+    // 每个设置分组都是 <details>：展开 / 收起时把 5 个布尔值整体写回 localStorage。
+    // toggle 事件不冒泡，只能逐个挂；节点在页面里是静态的，不需要事件委托。
+    var groups = document.querySelectorAll('#settings-drawer .settings-group[data-settings-section]');
+    Array.prototype.forEach.call(groups, function (group) {
+      group.addEventListener('toggle', function () {
+        saveSettingsSections();
+        // PDF 样式预览在「收起时」不渲染（省一次构建），所以首次展开要补一次
+        if (group.open && group.getAttribute('data-settings-section') === 'pdf') refreshPdfPreview();
+      });
+    });
+  }
+
   function bindSidebarEvents() {
     const searchBox = document.getElementById('search-box');
     const searchModeSelect = document.getElementById('search-mode');
@@ -9165,7 +9219,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.28)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.29)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();
@@ -9175,6 +9229,7 @@
     // 那一刻控件显示的是 HTML 里的默认值而不是用户存过的值（打开抽屉时才纠正）。
     // 这里在绑定事件前先同步一次，保证控件与真实设置一致。
     renderSettingsEditor();
+    restoreSettingsSections();   // v1.1.29：恢复设置分组的展开 / 收起态（HTML 里默认全部收起，不写 open）
     loadUserThemes();
     renderThemePresets();
     loadPdfColors();

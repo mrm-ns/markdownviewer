@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.28">
+  <link rel="stylesheet" href="css/style.css?v=1.1.29">
 
   
   
@@ -40,7 +40,6 @@
           </div>
         </div>
 
-        <button id="btn-theme" class="btn" title="自定义代码块配色">🎨 主题</button>
           <span class="toolbar-color-wrap" title="先选中正文文字（代码块除外），再点「文本上色」应用当前颜色，或点「取消颜色」恢复普通正文">
             <button id="btn-apply-text-color" class="btn" title="把当前颜色应用到选中的正文文字（代码块除外）">
               🎨 文本上色
@@ -150,23 +149,20 @@
     </div>
   </div>
 
-  <!-- 主题编辑器抽屉 -->
-  <div id="theme-drawer" class="theme-drawer" aria-hidden="true">
-    <div class="drawer-mask" id="drawer-mask"></div>
+  <!-- 设置抽屉（v1.1.29）：「🎨 主题」已并入这里，所有条目按类别折叠 ——
+       每行一个 details 折叠块，点标题栏展开/收起；折叠状态记在 localStorage。
+       复用 .theme-drawer / .drawer-panel / .drawer-mask，样式与滑入动画自动一致。 -->
+  <div id="settings-drawer" class="theme-drawer" aria-hidden="true">
+    <div class="drawer-mask" id="settings-drawer-mask"></div>
     <div class="drawer-panel">
       <div class="drawer-header">
-        <h2>🎨 主题</h2>
-        <button id="btn-close-theme" class="btn-icon" aria-label="关闭">✕</button>
+        <h2>⚙ 设置</h2>
+        <button id="btn-close-settings" class="btn-icon" aria-label="关闭">✕</button>
       </div>
 
       <div class="drawer-body">
-        <!-- 主题编辑器模式切换 -->
-        <div class="theme-mode-switch">
-          <button type="button" id="theme-mode-code" class="theme-mode-btn active">代码块配色</button>
-          <button type="button" id="theme-mode-pdf" class="theme-mode-btn">导出PDF配色</button>
-        </div>
-
-        <!-- 代码块配色面板 -->
+        <details class="settings-group" data-settings-section="theme">
+          <summary class="settings-group-title">🎨 主题与配色</summary>
         <div id="code-theme-panel">
           <!-- 外观模式（v1.1.28）：浅色 / 深色各记住一套主题，一键切换在两者之间来回。
                以前只有一个「深色界面」复选框，翻转 isDark 却不换配色 ——
@@ -226,9 +222,11 @@
             <button id="btn-download-theme" class="btn btn-primary">下载主题 JSON</button>
           </div>
         </div>
+        </details>
 
-        <!-- 导出PDF配色面板 -->
-        <div id="pdf-theme-panel" hidden>
+        <details class="settings-group" data-settings-section="pdf">
+          <summary class="settings-group-title">📄 导出 PDF 主题</summary>
+        <div id="pdf-theme-panel">
           <div class="form-row">
             <span class="form-row-label">导出版式（字号 / 行高 / 纸张 / 字体）</span>
             <div id="pdf-layout-editor" class="layout-editor"></div>
@@ -257,26 +255,10 @@
           </div>
           <input type="file" id="pdf-colors-input" accept=".json,application/json" hidden>
         </div>
-      </div>
-    </div>
-  </div>
+        </details>
 
-  <!-- 设置抽屉：复用主题抽屉的全部 class（.theme-drawer / .drawer-panel …），
-       所以样式、遮罩、右侧滑入动画都自动一致，不需要新增 CSS。 -->
-  <div id="settings-drawer" class="theme-drawer" aria-hidden="true">
-    <div class="drawer-mask" id="settings-drawer-mask"></div>
-    <div class="drawer-panel">
-      <div class="drawer-header">
-        <h2>⚙ 设置</h2>
-        <button id="btn-close-settings" class="btn-icon" aria-label="关闭">✕</button>
-      </div>
-
-      <div class="drawer-body">
-        <!-- 设置抽屉只放「行为 / 显示偏好」；配色、预设、高级 CSS 留在 🎨 主题抽屉。
-             v1.1.28：阅读类设置（字号 / 注释斜体 / 图片背景）从主题抽屉搬到这里 ——
-             它们本来就是阅读偏好，和「阅读宽度」「编辑模式」放在一起才找得到。 -->
-        <div class="settings-group">
-          <div class="settings-group-title">📖 阅读与显示</div>
+        <details class="settings-group" data-settings-section="reading">
+          <summary class="settings-group-title">📖 阅读与显示</summary>
           <div class="form-row">
             <label for="text-size">正文字号（px）</label>
             <input type="number" id="text-size" min="12" max="40" step="1" value="16">
@@ -318,10 +300,10 @@
               只影响阅读时的正文栏宽度（长行更好读）；导出的 HTML / PDF 版式不受影响。
             </div>
           </div>
-        </div>
+        </details>
 
-        <div class="settings-group">
-          <div class="settings-group-title">✏️ 编辑</div>
+        <details class="settings-group" data-settings-section="edit">
+          <summary class="settings-group-title">✏️ 编辑</summary>
           <div class="form-row">
             <label for="edit-mode-select">编辑模式</label>
             <select id="edit-mode-select">
@@ -335,10 +317,10 @@
               复制 / 缩进 / 插入 / 删除等其它右键项不受影响。
             </div>
           </div>
-        </div>
+        </details>
 
-        <div class="settings-group">
-          <div class="settings-group-title">🔗 链接</div>
+        <details class="settings-group" data-settings-section="links">
+          <summary class="settings-group-title">🔗 链接</summary>
           <div class="form-row">
             <label class="switch-label">
               <input type="checkbox" id="open-external-links-new-tab-toggle">
@@ -360,7 +342,7 @@
               临时打开的文件夹会继续在应用内跳转（否则新标签页里没有文件可打开）。
             </div>
           </div>
-        </div>
+        </details>
       </div>
     </div>
   </div>
@@ -432,6 +414,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.28"></script>
+  <script src="app.js?v=1.1.29"></script>
 </body>
 </html>
