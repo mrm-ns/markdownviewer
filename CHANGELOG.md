@@ -6,6 +6,27 @@
 
 ---
 
+## [v1.1.30] - 2026-11-16
+### 新增
+- **统一键盘焦点环**：`.btn` / `.btn-icon` / `.sidebar-tab` / 文件树行 / 大纲项 / 三种菜单项 / 抽屉折叠标题 / 灯箱按钮 / 侧栏拖拽把手等统一加 `:focus-visible`（2px 环 + 1px 间距，深色用 `--focus-ring: #58a6ff`），Tab 走一遍工具栏与抽屉，每一步都能看出焦点在哪。
+- **控件尺度 tokens**（`css/style.css` 的 `:root`）：`--control-height`(30) / `--control-height-sm`(26) / `--control-radius`(6) / `--control-radius-sm`(4) / `--control-pad-x`(10) / `--control-pad-x-sm`(8) / `--control-gap`(8)，深浅两套各自覆盖；另把原先硬编码在灯箱、toast、主按钮、插入预览线里的色值收成变量（`--overlay-*` / `--toast-*` / `--btn-primary-*` / `--accent*` / `--focus-ring*` / `--danger-soft`）。
+### 优化
+- **顶部工具栏**：`.btn` 统一 30px 高 + 水平内边距 10px + 圆角 6px，补 `:active` 压暗与 `disabled` 半透明；`.btn-icon` 32 → 30px 见方、hover 不再跳高；`.btn-primary` 走 token。
+- **侧边栏**：tab 30px 高；搜索框与搜索模式下拉同高，且搜索框由固定 220px 改成弹性宽度（侧栏拖到最窄 200px 时不再横向溢出）；文件树行 / 大纲项 / 搜索结果行统一 26px 行高、圆角 6px 与 hover 过渡。
+- **设置抽屉**：宽度 420 → 384px。`input[type=number]`（正文字号 / 代码字号 / 行内代码字号）、`input[type=color]`、`select`、`textarea` 原来各长一套（数字框是浏览器默认长相），现在统一 30px 高、圆角 6px、边框 1px，聚焦时边框转 `--focus-ring` 并带 3px 柔光环；复选框 16px 且 `accent-color` 跟随主题；配色行改成 1fr / 84 / 108 三列，名称列改为换行显示而非省略号截断。
+- **右键菜单与二级菜单**：导出 / 工具 / 正文右键三种菜单条目合并成一条规则，30px 行高、圆角 6px、hover 同一底色；「删除」保留危险色。
+- **图片灯箱与 toast**：工具条按钮 30px 高、半透明白底走 `--overlay-*`；toast 的圆角、边框、最大宽度（`min(560px, 92vw)`）走 token。
+- **间距**：抽屉内边距、`.form-row` 间距、折叠区标题内边距统一到 8 / 12 / 16。
+- **`prefers-reduced-motion`**：本版新增的所有 `transition` 在该模式下全部关闭（`active` 的 `filter` 一并取消）。
+### 修复
+- **水印开关行被 `.form-row label` 抢走属性**：`.layout-row.layout-row-check` 本身是 `<label>`，`display: grid` 被 specificity 更高的 `.form-row label` 压成 `block` —— 复选框紧贴文字、行高 28px 与其它行的 36px 不一致、文字还继承 600 粗体。改用 `.form-row .layout-row` 同权重取回，并给 `.layout-row` 补 `min-height`，修后所有版式行实测等高 36px。
+- **`.switch-label` 的 `display: flex` 同样被压成 block**（一直只靠 `font-weight: normal !important` 顶着字体，布局其实是坏的）：改用 `.form-row .switch-label` 取回 flex 与 `gap`。
+- **`append_changelog.py --stdin` 把内容里的分类标题当正文**：喂 `### 新增` / `- 条目` / `### 优化` / `- 条目` 时，开头的 `### 新增` 被包成 `- **### 新增**`、后续 `### 优化` 被缩成 `  ### 优化`（变成上一条的续行），同一版本的分类全塌进一条。现由 `parse_section_heading()` 识别内容自带的分类标题（`### 新增` / `## 修复` / 独立一行的 `优化` 都认，统一归一成 `### …`），**一次调用写完多个分类**，不必「一个分类调一次 `--section`」（那样每次都会独立插一条 `## [v…]`，同一版本散成好几条记录）；没有标题时输出与旧版**逐字节一致**。另把「同版本已存在」的提示改成指明「补写分类请一次传完」，并说明 `--force` 是再插一条同名 `## [v…]`、不是追加进上一条。
+### 说明
+- 纯 CSS 改动：`js/app.js` 与 v1.1.29 逐行一致（`--diff` 与 `--checkall --baseline backup/markdown-viewer-v1.1.29.zip` 均零改动），未动任何 DOM 结构与 id。
+- TASKLIST 里写的「代码块工具条」在本仓库并不存在（`code-toolbar` / `copy-code` / `lang-badge` 全无命中），故本项未涉及该区域。
+- 上面那条 `append_changelog.py` 修正是 **v1.1.30 的补充**（用户要求不作为新版本）：只改开发脚本，`js/app.js` / `index.html` / `css/style.css` 一字未动，运行期行为与 v1.1.30 完全相同；备份 `backup/markdown-viewer-v1.1.30.zip` 已按补充内容重打。
+
 ## [v1.1.29] - 2026-11-14
 ### 新增
 - 设置抽屉的每个分类改为**可折叠区块**（`<details class="settings-group" data-settings-section>`）：主题与配色 / 导出 PDF 主题 / 阅读与显示 / 编辑 / 链接，**默认全部收起**（点标题展开，箭头随状态旋转），打开设置先看到 5 行分类标题而不是一长串控件

@@ -21,6 +21,38 @@
   /* 语义色：警告（未保存）/ 危险（放弃、删除）。走变量，换主题时不必再改各处硬编码 */
   --md-warn: #d29922;
   --md-danger: #f85149;
+  --danger-soft: rgba(248, 81, 73, 0.12); /* 危险项 hover 底色（删除 / 放弃修改） */
+
+  /* ===== v1.1.30 控件视觉语言：尺度 / 状态 / 焦点环 =====
+     界面上所有可交互控件（按钮、图标按钮、输入框、下拉框、tab、菜单项、
+     抽屉控件、灯箱工具条、toast）都从这一组 token 取值 —— 改一处即全站一致，
+     不要再在单条规则里写死 px / 色值。深浅两套主题各自覆盖「颜色类」token。 */
+  --control-height: 30px;       /* 常规控件高度：按钮 / 输入框 / 下拉框 */
+  --control-height-sm: 26px;    /* 紧凑档：图标按钮、抽屉内小输入、色块 */
+  --control-radius: 6px;        /* 统一圆角（控件级） */
+  --control-radius-sm: 4px;     /* 极小控件：色块、色值输入框 */
+  --control-pad-x: 10px;        /* 水平内边距两档：10 / 8；间距走 4 的倍数 */
+  --control-pad-x-sm: 8px;
+  --control-gap: 8px;
+  --focus-ring: #0969da;        /* 键盘焦点环：Tab 走到哪一步都能看出焦点在哪 */
+  --focus-ring-soft: rgba(9, 105, 218, 0.28); /* 输入框聚焦的柔光底 */
+  --accent: #2f81f7;            /* 强调色：插入预览线、编辑框聚焦边框 */
+  --accent-fg: #ffffff;         /* 强调色上的文字（插入预览线标签） */
+  --accent-soft: rgba(47, 129, 247, 0.7); /* 强调色的发光底（预览线投影） */
+  --btn-primary-bg: #1f883d;    /* 主操作按钮（下载主题 JSON / 真实 PDF 预览） */
+  --btn-primary-border: #1f883d;
+  --btn-primary-hover: #1a7f37;
+  --btn-primary-fg: #ffffff;
+  --toast-bg: #1f2328;          /* toast：浅色界面上一块深色浮条 */
+  --toast-fg: #ffffff;
+  --toast-border: transparent;
+  /* 图片灯箱/弹层永远是深底浮层，深浅主题里同值：单独起名，避免各处写 rgba */
+  --overlay-border: rgba(255, 255, 255, 0.22);
+  --overlay-fg: #ffffff;
+  --overlay-btn-bg: rgba(255, 255, 255, 0.12);
+  --overlay-btn-hover: rgba(255, 255, 255, 0.26);
+  --overlay-panel-bg: rgba(0, 0, 0, 0.55);
+  --overlay-hint-fg: rgba(255, 255, 255, 0.66);
 }
 
 [data-app-theme="dark"] {
@@ -45,6 +77,19 @@
   --search-hit-bg: #5b4a1f;
   --md-warn: #d29922;
   --md-danger: #f85149;
+  /* 控件 token 的深色覆盖：只改颜色类，尺度与圆角两套主题共用 */
+  --focus-ring: #58a6ff;
+  --focus-ring-soft: rgba(88, 166, 255, 0.35);
+  --accent: #58a6ff;
+  --accent-fg: #0d1117;         /* 深色下强调色本身偏亮，标签文字反过来用深色 */
+  --accent-soft: rgba(88, 166, 255, 0.7);
+  --btn-primary-bg: #238636;
+  --btn-primary-border: #2ea043;
+  --btn-primary-hover: #2ea043;
+  --toast-bg: #30363d;
+  --toast-fg: #e6edf3;
+  --toast-border: #484f58;
+  --danger-soft: rgba(248, 81, 73, 0.18);
 }
 
 * {
@@ -99,11 +144,12 @@ body.toolbar-collapsed .toolbar {
   border: 1px solid var(--toolbar-border);
   border-radius: 0 0 8px 8px;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .toolbar-expand-handle:hover {
   color: var(--app-fg);
-  background: var(--sidebar-hover);
+  background: var(--btn-hover);
 }
 
 
@@ -133,20 +179,41 @@ body.toolbar-collapsed .toolbar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 5px 12px;
+  gap: 6px;
+  /* 高度写死而不是靠 padding 撑：按钮里既有纯文字也有 emoji，靠 padding 会各自差 1–2px */
+  height: var(--control-height);
+  padding: 0 var(--control-pad-x);
   font-size: 13px;
-  line-height: 20px;
+  line-height: 1;
   color: var(--app-fg);
   background: var(--btn-bg);
   border: 1px solid var(--btn-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .btn:hover {
   background: var(--btn-hover);
+}
+
+/* 按下态：整体压暗一档。用 filter 而不是再定义一个色值，深浅主题自动跟随 */
+.btn:active {
+  filter: brightness(0.94);
+}
+
+.btn:disabled,
+.btn[disabled] {
+  opacity: 0.5;
+  cursor: default;
+  filter: none;
+}
+
+.btn:disabled:hover,
+.btn[disabled]:hover {
+  background: var(--btn-bg);
 }
 
 /* 顶部工具栏：文本上色（按钮内嵌色块） */
@@ -157,10 +224,12 @@ body.toolbar-collapsed .toolbar {
   white-space: nowrap;
 }
 
+/* 工具栏上的文本上色取色器：嵌在 .btn 里，只露出一个 26×18 的色块。
+   色块圆角用 --control-radius-sm(4px) 与抽屉里的色块保持同一档。 */
 .text-color-picker {
   width: 26px;
   height: 18px;
-  margin-left: 6px;
+  margin-left: 2px;
   padding: 0;
   border: none;
   background: transparent;
@@ -174,67 +243,85 @@ body.toolbar-collapsed .toolbar {
 
 .text-color-picker::-webkit-color-swatch {
   border: 1px solid var(--btn-border);
-  border-radius: 4px;
+  border-radius: var(--control-radius-sm);
 }
 
 .text-color-picker::-moz-color-swatch {
   border: 1px solid var(--btn-border);
-  border-radius: 4px;
+  border-radius: var(--control-radius-sm);
 }
 
 .btn-primary {
-  background: #1f883d;
-  border-color: #1f883d;
-  color: #ffffff;
+  color: var(--btn-primary-fg);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  font-weight: 600;
 }
 
 .btn-primary:hover {
-  background: #1a7f37;
+  color: var(--btn-primary-fg);
+  background: var(--btn-primary-hover);
+  border-color: var(--btn-primary-border);
 }
 
 .btn-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
+  padding: 0;
   font-size: 16px;
+  line-height: 1;
   color: var(--muted);
   background: transparent;
-  border: none;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .btn-icon:hover {
-  background: var(--sidebar-hover);
+  background: var(--btn-hover);
   color: var(--app-fg);
 }
 
-.search-box {
-  width: 220px;
-  padding: 5px 12px;
+.btn-icon:active {
+  filter: brightness(0.94);
+}
+
+.search-box,
+.search-mode {
+  height: var(--control-height);
+  /* 单行控件：行高 = 高度 − 边框，文字始终垂直居中，不靠浏览器各自的默认口径 */
+  line-height: calc(var(--control-height) - 2px);
   font-size: 13px;
   color: var(--app-fg);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
-.search-box:focus {
-  border-color: #0969da;
-  box-shadow: 0 0 0 3px rgba(9, 105, 218, 0.3);
+/* 搜索框宽度交给 flex：侧栏最窄 200px 时固定 220px 会横向溢出（搜索框 + 模式下拉装不下）。
+   flex-basis 120px 保证窄栏也能缩、宽栏自然铺满剩下的位置。 */
+.search-box {
+  width: auto;
+  flex: 1 1 120px;
+  min-width: 0;
+  padding: 0 var(--control-pad-x);
 }
 
 .search-mode {
-  padding: 5px 8px;
-  font-size: 13px;
-  color: var(--app-fg);
-  background: var(--input-bg);
-  border: 1px solid var(--input-border);
-  border-radius: 6px;
-  outline: none;
+  flex: 0 0 auto;
+  padding: 0 var(--control-pad-x-sm);
+}
+
+.search-box:focus,
+.search-mode:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
 
 /* ===== 侧边栏搜索区（搜索框迁移到侧边栏顶端） ===== */
@@ -278,8 +365,9 @@ body.toolbar-collapsed .toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
-  border-radius: 8px;
+  padding: 4px var(--control-pad-x-sm);
+  /* 与文件树行同一档圆角：目录头 / 文件行 / 命中行在侧栏里是同一种「可点行」 */
+  border-radius: var(--control-radius);
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
@@ -383,10 +471,10 @@ body.toolbar-collapsed .toolbar {
 }
 
 .search-result {
-  padding: 6px 8px;
+  padding: 6px var(--control-pad-x-sm);
   margin-bottom: 4px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   cursor: pointer;
 }
 
@@ -562,15 +650,23 @@ body.sidebar-collapsed .sidebar-resizer {
 
 .sidebar-tab {
   flex: 1;
-  padding: 8px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: var(--control-height);
+  padding: 0 var(--control-pad-x-sm);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   color: var(--muted);
   background: transparent;
   border: none;
+  /* 选中态用底部 2px 指示条（tab 语义），与抽屉里的「按钮组选中态」分工不同 */
   border-bottom: 2px solid transparent;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .sidebar-tab:hover {
@@ -599,7 +695,7 @@ body.sidebar-collapsed .sidebar-resizer {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 14px;
+  padding: 8px var(--control-pad-x);
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -609,15 +705,19 @@ body.sidebar-collapsed .sidebar-resizer {
 
 .outline-item {
   display: block;
-  padding: 3px 8px;
+  min-height: var(--control-height-sm);
+  /* 大纲条目与文件树行同一套行高与内边距：两个 tab 之间切换时行距不能跳 */
+  padding: 4px var(--control-pad-x-sm);
   margin: 1px 0;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   font-size: 13px;
+  line-height: 1.5;
   color: var(--app-fg);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .outline-item:hover {
@@ -647,17 +747,17 @@ body.sidebar-collapsed .sidebar-resizer {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--muted);
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s, transform 0.3s;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.3s;
 }
 
 .sidebar-icon-btn:hover {
@@ -679,9 +779,50 @@ body.sidebar-collapsed .sidebar-resizer {
   to { transform: rotate(360deg); }
 }
 
+/* 尊重「减少动效」：v1.1.30 给控件加的过渡在此全部停掉。
+   颜色/边框的变化仍然发生（只是不过渡），所以状态差异依旧看得出来，只是不再「渐变」。 */
 @media (prefers-reduced-motion: reduce) {
   .sidebar-icon-btn.spinning { animation: none; }
   .sidebar-icon-btn:active { transform: none; }
+
+  .btn,
+  .btn-icon,
+  .btn-primary,
+  .search-box,
+  .search-mode,
+  .sidebar-tab,
+  .sidebar-icon-btn,
+  .folder-label,
+  .file-item,
+  .outline-item,
+  .export-dropdown-item,
+  .tool-dropdown-item,
+  .context-menu-item,
+  .theme-mode-btn,
+  .appearance-btn,
+  .settings-group > summary,
+  .insert-lang-input,
+  .insert-editor,
+  .inline-editor,
+  .code-editor,
+  .page-editor-textarea,
+  .form-row select,
+  .form-row input,
+  .form-row textarea,
+  .layout-row input,
+  .layout-row select,
+  .color-row input,
+  .image-lightbox-btn,
+  .image-lightbox-close,
+  .toolbar-expand-handle {
+    transition: none;
+  }
+
+  .btn:active,
+  .btn-icon:active,
+  .sidebar-tab:active {
+    filter: none;
+  }
 }
 
 .file-tree {
@@ -719,15 +860,18 @@ body.sidebar-collapsed .sidebar-resizer {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
+  /* 行高统一到紧凑档：与图标按钮同一个高度体系，树看起来才不「一疏一密」 */
+  min-height: var(--control-height-sm);
+  padding: 0 var(--control-pad-x-sm);
   margin: 1px 0;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   font-size: 13px;
   color: var(--app-fg);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .folder-label:hover,
@@ -801,23 +945,32 @@ body.sidebar-collapsed .sidebar-resizer {
   display: none;
 }
 
+/* 三个菜单（工具下拉 / 导出下拉 / 右键菜单）的条目共用同一套度量：
+   高度走控件档、水平内边距 10px、圆角 6px —— 以前各自 padding: 6px 12px 略有差异，
+   同一个界面上出现三种「菜单项」。 */
 .export-dropdown-item,
-.tool-dropdown-item {
-  display: block;
+.tool-dropdown-item,
+.context-menu-item {
+  display: flex;
+  align-items: center;
   width: 100%;
-  padding: 6px 12px;
+  min-height: var(--control-height);
+  padding: 0 var(--control-pad-x);
   font-size: 13px;
+  line-height: 1.4;
   text-align: left;
   color: var(--app-fg);
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .export-dropdown-item:hover,
-.tool-dropdown-item:hover {
+.tool-dropdown-item:hover,
+.context-menu-item:hover {
   background: var(--sidebar-hover);
 }
 
@@ -847,29 +1000,14 @@ body.sidebar-collapsed .sidebar-resizer {
   display: none;
 }
 
-.context-menu-item {
-  display: block;
-  width: 100%;
-  padding: 6px 12px;
-  font-size: 13px;
-  text-align: left;
-  color: var(--app-fg);
-  background: transparent;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.context-menu-item:hover {
-  background: var(--sidebar-hover);
-}
+/* 条目基础度量在「导出下拉菜单」段（三个菜单共用一条规则），这里只管语义色 */
 
 .context-menu-item.ctx-danger {
-  color: #f85149;
+  color: var(--md-danger);
 }
 
 .context-menu-item.ctx-danger:hover {
-  background: rgba(248, 81, 73, 0.12);
+  background: var(--danger-soft);
 }
 
 /* 不可用的菜单项（如「缩进」在置顶首项上的「右移」）。
@@ -946,9 +1084,9 @@ body.sidebar-collapsed .sidebar-resizer {
   display: none;
   height: 3px;
   margin-top: -1.5px;
-  background: #2f81f7;
+  background: var(--accent);
   border-radius: 2px;
-  box-shadow: 0 0 6px rgba(47, 129, 247, 0.7);
+  box-shadow: 0 0 6px var(--accent-soft);
   pointer-events: none;
   z-index: 9998;
 }
@@ -960,7 +1098,7 @@ body.sidebar-collapsed .sidebar-resizer {
   top: -3px;
   width: 9px;
   height: 9px;
-  background: #2f81f7;
+  background: var(--accent);
   border-radius: 50%;
 }
 
@@ -969,26 +1107,26 @@ body.sidebar-collapsed .sidebar-resizer {
   position: absolute;
   right: 0;
   bottom: 4px;
-  padding: 1px 6px;
+  padding: 2px var(--control-pad-x-sm);
   font-size: 11px;
   line-height: 1.6;
   white-space: nowrap;
-  color: #fff;
-  background: #2f81f7;
-  border-radius: 4px;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-radius: var(--control-radius-sm);
 }
 
 /* 插入编辑框容器：就地出现在插入点，视觉上直接标明新内容将落在哪里 */
 .insert-wrapper {
   margin: 8px 0;
-  padding: 8px 10px;
+  padding: 8px var(--control-pad-x);
   background: var(--input-bg);
-  border: 1px dashed #2f81f7;
-  border-radius: 8px;
+  border: 1px dashed var(--accent);
+  border-radius: var(--control-radius);
 }
 
 .insert-label {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   font-size: 12px;
   color: var(--muted);
 }
@@ -997,7 +1135,7 @@ body.sidebar-collapsed .sidebar-resizer {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .insert-lang-label {
@@ -1007,12 +1145,16 @@ body.sidebar-collapsed .sidebar-resizer {
 
 .insert-lang-input {
   flex: 0 0 180px;
-  padding: 4px 8px;
+  height: var(--control-height-sm);
+  line-height: calc(var(--control-height-sm) - 2px);
+  padding: 0 var(--control-pad-x-sm);
   font-size: 12px;
   color: var(--app-fg);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 /* 关键：插入编辑框从「一行」起步并随内容增缩。
@@ -1022,7 +1164,7 @@ body.sidebar-collapsed .sidebar-resizer {
   display: block;
   width: 100%;
   min-height: 0;
-  padding: 8px 10px;
+  padding: 8px var(--control-pad-x);
   overflow: hidden; /* 高度已由 scrollHeight 精确控制，出现滚动条会吃掉一行高度 */
   font-family: inherit;
   font-size: 14px;
@@ -1030,13 +1172,14 @@ body.sidebar-collapsed .sidebar-resizer {
   color: var(--app-fg);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   resize: none;
   outline: none;
 }
 
 .insert-editor:focus {
-  border-color: #2f81f7;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
 
 .insert-editor.insert-code {
@@ -1076,7 +1219,9 @@ body.sidebar-collapsed .sidebar-resizer {
   margin-top: 8px;
 }
 .insert-footer .btn {
-  padding: 4px 10px;
+  /* 抽屉/插入框里的次级按钮：同一套 token 的紧凑档，不另外定义一套内边距 */
+  height: var(--control-height-sm);
+  padding: 0 var(--control-pad-x);
   font-size: 12px;
 }
 
@@ -1277,16 +1422,25 @@ body.sidebar-collapsed .sidebar-resizer {
 .inline-editor,
 .code-editor {
   width: 100%;
-  padding: 8px 10px;
+  padding: 8px var(--control-pad-x);
   font-size: 13px;
   line-height: 1.5;
   color: var(--app-fg);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   outline: none;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+/* 编辑面聚焦：与输入框同一套反馈（强调色边框 + 柔光环） */
+.inline-editor:focus,
+.code-editor:focus,
+.insert-editor:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
 
 .inline-editor {
@@ -1340,7 +1494,9 @@ body.sidebar-collapsed .sidebar-resizer {
   position: absolute;
   top: 0;
   right: 0;
-  width: 420px;
+  /* 384px：控件统一到 30px 高、水平内边距 10px 之后的基准宽度，
+     配色行（1fr 92px 120px）仍有 ~100px 给中文标签，不会横向溢出 */
+  width: 384px;
   max-width: 92vw;
   height: 100%;
   background: var(--drawer-bg);
@@ -1360,7 +1516,9 @@ body.sidebar-collapsed .sidebar-resizer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: 12px 16px;
+  /* 抽屉变窄到 384px 后，头部高度与工具栏按钮同档，按钮不会比标题高出半截 */
+  min-height: 48px;
   border-bottom: 1px solid var(--drawer-border);
   flex-shrink: 0;
 }
@@ -1371,19 +1529,20 @@ body.sidebar-collapsed .sidebar-resizer {
 }
 
 .drawer-body {
-  padding: 16px 18px;
+  /* 内边距统一到 4 的倍数（12/16），抽屉 384px 宽时给控件留出的可用宽度是 352px */
+  padding: 16px;
   overflow-y: auto;
   flex: 1;
 }
 
 .form-row {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .form-row label,
 .form-row .form-row-label {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   font-size: 13px;
   font-weight: 600;
 }
@@ -1391,61 +1550,136 @@ body.sidebar-collapsed .sidebar-resizer {
 /* 主题编辑器模式切换（代码块配色 / 导出PDF配色） */
 .theme-mode-switch {
   display: flex;
-  gap: 6px;
-  margin-bottom: 18px;
+  gap: var(--control-gap);
+  margin-bottom: 16px;
 }
 
 .theme-mode-btn {
   flex: 1;
-  padding: 6px 10px;
+  height: var(--control-height);
+  padding: 0 var(--control-pad-x);
   font-size: 13px;
-  line-height: 20px;
+  line-height: 1;
   color: var(--app-fg);
   background: var(--btn-bg);
   border: 1px solid var(--btn-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   cursor: pointer;
   user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.theme-mode-btn:hover {
+  background: var(--btn-hover);
 }
 
 .theme-mode-btn.active {
-  background: var(--btn-hover);
-  border-color: var(--btn-border);
+  color: var(--active-fg);
+  background: var(--active-bg);
+  border-color: var(--active-bg);
   font-weight: 600;
 }
 
+/* 抽屉里的单行输入控件（下拉框 / 文本框 / 数字框 / 搜索框）共用一条规则：
+   以前只写了 text，字号 / 阅读宽度之外的 number 框（正文字号、代码字号…）
+   还是浏览器默认长相，同一个抽屉里出现两种输入框。 */
 .form-row select,
-.form-row input[type="text"] {
+.form-row input[type="text"],
+.form-row input[type="number"],
+.form-row input[type="search"] {
   width: 100%;
-  padding: 6px 10px;
+  height: var(--control-height);
+  line-height: calc(var(--control-height) - 2px);
+  padding: 0 var(--control-pad-x);
   font-size: 13px;
   color: var(--app-fg);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.form-row select:focus,
+.form-row input[type="text"]:focus,
+.form-row input[type="number"]:focus,
+.form-row input[type="search"]:focus,
+.form-row textarea:focus,
+.layout-row input:focus,
+.layout-row select:focus,
+.color-row input[type="text"]:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
+}
+
+/* 抽屉里的取色器（图片背景色等）：与色块输入同一档高度，不再用浏览器默认小方块 */
+.form-row input[type="color"] {
+  width: 100%;
+  height: var(--control-height);
+  padding: 2px;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+
+.form-row input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.form-row input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: var(--control-radius-sm);
+}
+
+.form-row input[type="color"]::-moz-color-swatch {
+  border: none;
+  border-radius: var(--control-radius-sm);
+}
+
+/* 复选框 / 单选框统一取强调色（原生控件只用 accent-color 一处统一，不自己画一套） */
+.form-row input[type="checkbox"],
+.form-row input[type="radio"],
+.switch-label input[type="checkbox"],
+.layout-row-check input[type="checkbox"],
+.insert-indent-check {
+  accent-color: var(--focus-ring);
 }
 
 .form-row textarea {
   width: 100%;
-  padding: 8px 10px;
+  padding: 8px var(--control-pad-x);
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--app-fg);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   outline: none;
   resize: vertical;
   line-height: 1.5;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 
-.switch-label {
+/* ⚠ 开关行也是 <label>：`.form-row label`（0,1,1）会把 display:flex 压成 block，
+   于是复选框与文字变成行内混排、行距跟别的行不一样。用同权重的 `.form-row .switch-label`
+   把 flex 要回来（原来只靠 `font-weight: normal !important` 硬顶字体，布局仍是坏的）。 */
+.switch-label,
+.form-row .switch-label {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--control-gap);
+  margin-bottom: 0;
   font-weight: normal !important;
+  cursor: pointer;
+}
+
+.switch-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1457,17 +1691,19 @@ body.sidebar-collapsed .sidebar-resizer {
 
 .color-row {
   display: grid;
-  grid-template-columns: 1fr 92px 120px;
+  /* 384px 抽屉里可用宽度 336：色块 84 + 色值框 108 + 两处间距 16 → 名称列还剩 128px，
+     「行内代码文本」这类 6 字标签基本能一行放完（放不下就换行，见 .color-name） */
+  grid-template-columns: 1fr 84px 108px;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: var(--control-gap);
+  padding: 6px var(--control-pad-x-sm);
   border: 1px solid var(--drawer-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
 }
 
 /* 配色编辑器分区标题（如「代码块语法配色」） */
 .color-section {
-  margin: 10px 0 2px;
+  margin: 8px 0 4px;
   padding: 4px 8px;
   font-size: 12px;
   font-weight: 600;
@@ -1475,31 +1711,39 @@ body.sidebar-collapsed .sidebar-resizer {
   border-bottom: 1px solid var(--drawer-border);
 }
 
-.color-row .color-name {
+/* 配色名 / 版式名：长中文标签换行，不截断。抽屉只有 384px，
+   名称列约 190px（配色行约 108px），「行内代码文字」这类 6 字标签勉强够，
+   但一旦用户把抽屉压到 max-width: 92vw（小屏）就会溢出 —— 所以宁可换行也不要省略号。 */
+.color-row .color-name,
+.layout-row .layout-name {
   font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .color-row input[type="color"] {
-  width: 92px;
-  height: 28px;
-  padding: 0;
+  width: 84px;
+  height: var(--control-height-sm);
+  padding: 2px;
   border: 1px solid var(--input-border);
-  border-radius: 4px;
+  border-radius: var(--control-radius-sm);
   background: var(--input-bg);
   cursor: pointer;
 }
 
 .color-row input[type="text"] {
   width: 100%;
-  padding: 4px 6px;
+  height: var(--control-height-sm);
+  line-height: calc(var(--control-height-sm) - 2px);
+  padding: 0 var(--control-pad-x-sm);
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   border: 1px solid var(--input-border);
-  border-radius: 4px;
+  border-radius: var(--control-radius-sm);
   background: var(--input-bg);
   color: var(--app-fg);
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .drawer-actions {
@@ -1514,28 +1758,32 @@ body.sidebar-collapsed .sidebar-resizer {
    亮色主题翻成深色界面后代码块仍是亮色，看着像没生效。 */
 .appearance-switch {
   display: flex;
-  gap: 6px;
+  gap: var(--control-gap);
   align-items: center;
   flex-wrap: wrap;
 }
 
 .appearance-btn {
   flex: 1 1 84px;
-  padding: 7px 10px;
+  height: var(--control-height);
+  padding: 0 var(--control-pad-x);
   font-size: 13px;
-  line-height: 18px;
+  line-height: 1;
   color: var(--app-fg);
   background: var(--btn-bg);
   border: 1px solid var(--btn-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   cursor: pointer;
   user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .appearance-btn:hover {
   background: var(--btn-hover);
 }
 
+/* 选中态与 `.theme-mode-btn.active` / `.file-item.active` 同一个口径：
+   强调底 + 强调文字，切主题时一起变（以前是 btn-hover 底，看着像「只是鼠标划过」） */
 .appearance-btn[aria-pressed="true"],
 .appearance-btn.active {
   color: var(--active-fg);
@@ -1544,14 +1792,13 @@ body.sidebar-collapsed .sidebar-resizer {
   font-weight: 600;
 }
 
+/* 「⇄ 一键切换」本身就是 .btn，只固定宽度不参与拉伸；内边距走 .btn 的 token */
 .appearance-toggle {
   flex: 0 0 auto;
-  padding: 7px 10px;
-  font-size: 13px;
 }
 
 .appearance-hint {
-  margin-top: 6px;
+  margin-top: 4px;
   font-size: 11px;
   line-height: 1.5;
   color: var(--muted);
@@ -1561,7 +1808,7 @@ body.sidebar-collapsed .sidebar-resizer {
    收起的组只占一行标题，抽屉首屏不会被长表单淹没。
    注意箭头用 ::after 放在右侧：<summary> 用 flex 布局，::before 会挤在文字前面。 */
 .settings-group {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--drawer-border);
 }
@@ -1574,16 +1821,17 @@ body.sidebar-collapsed .sidebar-resizer {
 .settings-group > summary.settings-group-title {
   display: flex;
   align-items: center;
-  padding: 9px 10px;
+  padding: 8px var(--control-pad-x);
   margin-bottom: 4px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--app-fg);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   cursor: pointer;
   list-style: none;
   user-select: none;
+  transition: background-color 0.12s ease;
 }
 
 .settings-group > summary.settings-group-title:hover {
@@ -1609,7 +1857,7 @@ body.sidebar-collapsed .sidebar-resizer {
 
 /* 折叠区：逐项配色与高级 CSS 默认收起，抽屉首屏只留常用项 */
 .drawer-section {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
   padding: 0 12px;
   background: var(--toolbar-bg);
   border: 1px solid var(--drawer-border);
@@ -1617,12 +1865,13 @@ body.sidebar-collapsed .sidebar-resizer {
 }
 
 .drawer-section > summary {
-  padding: 10px 0;
+  padding: 8px 0;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   list-style: none;
   user-select: none;
+  border-radius: var(--control-radius);
 }
 
 .drawer-section > summary::-webkit-details-marker {
@@ -1648,40 +1897,51 @@ body.sidebar-collapsed .sidebar-resizer {
 .layout-editor {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 6px;
+  gap: 8px;
 }
 
 .layout-row {
   display: grid;
   grid-template-columns: 1fr 120px;
   align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
+  gap: var(--control-gap);
+  /* 有控件的那几行 = 26px 控件 + 上下各 4px 内边距 + 2px 边框 = 36px；
+     只有复选框的开关行撑不到这个高度，用 min-height 把同一组里的行对齐 */
+  min-height: calc(var(--control-height-sm) + 10px);
+  padding: 4px var(--control-pad-x-sm);
   border: 1px solid var(--drawer-border);
-  border-radius: 6px;
-}
-
-.layout-row .layout-name {
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-radius: var(--control-radius);
 }
 
 .layout-row input[type="number"],
 .layout-row select {
   width: 100%;
   box-sizing: border-box;
-  padding: 4px 6px;
+  height: var(--control-height-sm);
+  line-height: calc(var(--control-height-sm) - 2px);
+  padding: 0 var(--control-pad-x-sm);
   font-size: 12px;
   border: 1px solid var(--input-border);
-  border-radius: 4px;
+  border-radius: var(--control-radius-sm);
   background: var(--input-bg);
   color: var(--app-fg);
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 /* 版式里的开关行（如「右上角水印 logo」）：整行可点，复选框靠右与上面的控件对齐 */
 .layout-row-check {
   cursor: pointer;
+}
+
+/* ⚠ 开关行本身就是 <label>，而它嵌在 .form-row 里 —— `.form-row label`（0,1,1）的
+   display:block / margin-bottom / font-weight:600 会盖掉 `.layout-row`（0,1,0）的 grid，
+   结果是「复选框紧贴文字、行高和上面几行对不上、文字莫名加粗」。这里把被抢走的属性要回来。 */
+.form-row .layout-row,
+.layout-row.layout-row-check {
+  display: grid;
+  margin-bottom: 0;
+  font-weight: 400;
 }
 
 .layout-row-check input[type="checkbox"] {
@@ -1696,7 +1956,7 @@ body.sidebar-collapsed .sidebar-resizer {
 .pdf-preview-wrap {
   height: 260px;
   border: 1px solid var(--drawer-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   overflow: hidden;
   background: #ffffff;
 }
@@ -1945,19 +2205,20 @@ body.page-editor-open .content {
   position: absolute;
   top: 16px;
   right: 16px;
-  width: 36px;
-  height: 36px;
-  font-size: 18px;
+  width: var(--control-height);
+  height: var(--control-height);
+  font-size: 16px;
   line-height: 1;
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: var(--overlay-fg);
+  background: var(--overlay-btn-bg);
+  border: 1px solid var(--overlay-border);
   border-radius: 50%;
   cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 .image-lightbox-close:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: var(--overlay-btn-hover);
 }
 
 /* 缩放工具条（v1.1.27）：固定底部居中，半透明胶囊底，浅色图片上也看得清 */
@@ -1968,28 +2229,29 @@ body.page-editor-open .content {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--control-gap);
   padding: 8px 12px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: var(--overlay-panel-bg);
+  border: 1px solid var(--overlay-border);
 }
 
 .image-lightbox-btn {
-  min-width: 32px;
-  height: 32px;
-  padding: 0 10px;
+  min-width: var(--control-height);
+  height: var(--control-height);
+  padding: 0 var(--control-pad-x);
   font-size: 14px;
   line-height: 1;
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: var(--overlay-fg);
+  background: var(--overlay-btn-bg);
+  border: 1px solid var(--overlay-border);
   border-radius: 999px;
   cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 .image-lightbox-btn:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: var(--overlay-btn-hover);
 }
 
 .image-lightbox-zoom-label {
@@ -1997,12 +2259,12 @@ body.page-editor-open .content {
   text-align: center;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-  color: #ffffff;
+  color: var(--overlay-fg);
 }
 
 .image-lightbox-hint {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.66);
+  color: var(--overlay-hint-fg);
   white-space: nowrap;
 }
 
@@ -2040,17 +2302,22 @@ body.lightbox-open .content {
   }
 }
 
+/* toast：界面上唯一的「浮起提示」。配色走变量 —— 深色主题下同一块深底贴深色界面会糊成一片，
+   所以深色托盘换成比界面亮一档的灰（--toast-bg 在深色块里被覆盖）。 */
 .toast {
   position: fixed;
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 2000;
+  max-width: min(560px, 92vw);
   padding: 8px 16px;
-  background: #1f2328;
-  color: #ffffff;
-  border-radius: 6px;
+  background: var(--toast-bg);
+  color: var(--toast-fg);
+  border: 1px solid var(--toast-border);
+  border-radius: var(--control-radius);
   font-size: 13px;
+  line-height: 1.5;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
   opacity: 0;
   pointer-events: none;
@@ -2090,4 +2357,54 @@ body.lightbox-open .content {
   .toolbar {
     padding: 8px;
   }
+}
+
+/* ===== 统一键盘焦点环（v1.1.30）=====
+   一律走 :focus-visible —— 鼠标点击不出环，只有键盘 Tab 到达时出现，所以「看得见焦点」与
+   「不要把界面画花」可以同时成立。outline-offset 留 1px，环贴着控件但不压掉 1px 边框。
+   输入类控件（搜索框 / 抽屉各控件 / 版式与配色输入 / 插入语言框 / 各类编辑框）**不叠 outline**：
+   它们已经有「边框高亮 + 3px 柔光环」，再套一层 2px 硬环会糊成一团。 */
+.btn:focus-visible,
+.btn-icon:focus-visible,
+.btn-primary:focus-visible,
+.sidebar-tab:focus-visible,
+.sidebar-icon-btn:focus-visible,
+.theme-mode-btn:focus-visible,
+.appearance-btn:focus-visible,
+.export-dropdown-item:focus-visible,
+.tool-dropdown-item:focus-visible,
+.context-menu-item:focus-visible,
+.file-item:focus-visible,
+.folder-label:focus-visible,
+.outline-item:focus-visible,
+.search-dir-header:focus-visible,
+.search-group-header:focus-visible,
+.search-result:focus-visible,
+.settings-group > summary:focus-visible,
+.drawer-section > summary:focus-visible,
+.image-lightbox-btn:focus-visible,
+.image-lightbox-close:focus-visible,
+.toolbar-expand-handle:focus-visible,
+.sidebar-toggle-handle:focus-visible,
+.sidebar-resizer:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* 复选框 / 单选框没有边框可高亮，只能靠 outline；offset 放到 2px，免得压住勾。 */
+.form-row input[type="checkbox"]:focus-visible,
+.form-row input[type="radio"]:focus-visible,
+.switch-label input[type="checkbox"]:focus-visible,
+.layout-row input[type="checkbox"]:focus-visible,
+.layout-row-check input[type="checkbox"]:focus-visible,
+.insert-indent-check input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* 整页编辑的 textarea 是全屏弹层里唯一的长文本输入，给它补一个同款柔光环。 */
+.page-editor-textarea:focus {
+  outline: none;
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }

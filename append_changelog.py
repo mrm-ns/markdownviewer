@@ -15,7 +15,7 @@ CHANGELOG 的规范是**最新在最上面**（倒序），所以本脚本是**�
   python append_changelog.py 1.1.11 "做了什么、为什么"        # 插入到顶部，自动补当天日期
   python append_changelog.py 1.1.11 -m "内容" --section 修复  # 指定分类（新增/修复/优化/说明）
   python append_changelog.py 1.1.11 -m "内容" --date 2026-09-24
-  python append_changelog.py 1.1.11 --stdin                  # 内容来自标准输入（可多行）
+  python append_changelog.py 1.1.11 --stdin                  # 内容来自标准输入（可多行，可自带分类标题）
   python append_changelog.py 1.1.11 -m "内容" --dry-run       # 只显示将要写入的片段
   python append_changelog.py --tail 2                        # 只看末尾 2 条记录（此选项才读取文件）
   python append_changelog.py 1.1.11 -m "内容" -f 其他.md      # 换目标文件
@@ -25,6 +25,10 @@ CHANGELOG 的规范是**最新在最上面**（倒序），所以本脚本是**�
     ## [v1.1.11] - 2026-09-24
     ### 新增
     - **做了什么**
+
+内容里带 `### 新增` / `### 修复` / `### 优化` / `### 说明` 这类分类标题时，
+会按标题切成多个 `### …` 段落（一次调用写完多个分类）；没有标题则整段归入
+`--section` 指定的分类（默认「新增」）。
 """
 import argparse
 import datetime
@@ -88,19 +92,66 @@ def find_insert_offset(head: str) -> int:
     return pos
 
 
+# 内容自带的「分类标题」：`### 新增` / `## 修复` / 独立一行的 `优化` 都认。
+# 归一后一律写成三级标题（CHANGELOG 既有格式）；不能当正文包成 `- **### 新增**`。
+SECTION_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+
+
+def parse_section_heading(line: str):
+    """若该行是分类标题，返回分类名；否则返回 None。"""
+    text = line.strip()
+    m = SECTION_HEADING_RE.match(text)
+    if m:
+        name = m.group(1).strip()
+        # `## [v1.1.30] - 2026-11-16` 这类版本标题不是分类（内容里一般也不会带）
+        if name and not name.startswith("[v"):
+            return name
+        return None
+    return text if text in SECTIONS else None
+
+
 def build_entry(version: str, message: str, section: str, date: str) -> str:
-    """生成一条记录（末尾带换行）。多行内容归入同一个条目。"""
-    lines = [ln.strip() for ln in message.strip().splitlines() if ln.strip()]
-    first = lines[0] if lines else ""
-    if first.startswith("-"):
-        body = [first]
-    else:
-        body = [f"- **{first}**"]
-    for extra in lines[1:]:
-        body.append(extra if extra.startswith("-") else "  " + extra)
+    """生成一条记录（末尾带换行）。
+
+    内容可以**自带分类标题**（`### 新增` / `### 修复` …）：这样一次调用就能写多个
+    分类。否则只能「一个分类调一次 --section」，而每次调用都独立插入一条
+    `## [v<版本>]` 标题 —— 同一个版本会散成好几条记录（踩过）。
+
+    没有任何标题时整段归入 --section 指定的分类，输出与历史版本逐字节一致。
+    """
+    raw = [ln.strip() for ln in message.strip().splitlines() if ln.strip()]
+
+    blocks = []                          # [(分类, [行])]，按出现顺序
+    current = None
+    for line in raw:
+        # 单行内容不解析标题：`-m "### 新增：xxx"` 这类写法保持原样
+        name = parse_section_heading(line) if len(raw) > 1 else None
+        if name:
+            if current and current[1]:
+                blocks.append(current)
+            current = (name, [])
+            continue
+        if current is None:
+            current = (section, [])
+        current[1].append(line)
+    if current and current[1]:
+        blocks.append(current)
+    if not blocks:                       # 只有标题没有正文，退回单条
+        blocks = [(section, raw)]
+
+    out = [f"## [v{version}] - {date}"]
+    for name, lines in blocks:
+        out.append(f"### {name}")
+        for idx, line in enumerate(lines):
+            if line.startswith("-"):
+                out.append(line)
+            elif idx == 0:
+                out.append(f"- **{line}**")
+            else:
+                out.append("  " + line)
     # 末尾留一个空行：否则下一条 `## [v...]` 会紧贴在最后一行后面，
     # 视觉上两条记录粘成一块（踩过）。
-    return f"## [v{version}] - {date}\n### {section}\n" + "\n".join(body) + "\n\n"
+    return "\n".join(out) + "\n\n"
 
 def insert_entry(path: pathlib.Path, entry: str) -> int:
     """把 entry 插入到 path 的插入点，返回写入的字符数。
@@ -233,7 +284,12 @@ def main(argv=None) -> int:
     if not args.force:
         head = read_head(path)
         if re.search(r"^## \[v" + re.escape(version) + r"\]", head, re.MULTILINE):
-            sys.stderr.write(f"[append_changelog] 已存在 v{version} 记录，未写入（用 --force 可强制写入）\n")
+            # 同一版本补写多个分类时，正确做法是**一次**传完（内容自带分类标题），
+            # 而不是再调一次：每次调用都是「新插一条完整记录」，不是往已有记录里追加。
+            sys.stderr.write(
+                f"[append_changelog] 已存在 v{version} 记录，未写入。\n"
+                f"  补写其它分类请一次传完：内容里自带 `### 新增` / `### 修复` 标题即可；\n"
+                f"  --force 只会再插一条同名 `## [v{version}]` 记录（不是追加进上一条）。\n")
             return 3
     date = args.date or datetime.date.today().isoformat()
     entry = build_entry(version, content, args.section, date)
