@@ -405,6 +405,11 @@ function cmdCheckAll() {
     //   · 旧 startEditTable 整段（函数头注释 + 签名行）被改名重写为 startEditTableSource，
     //     其原始行号区间按区间放行，逐行比对必然对不上。
     ['builtinTableRow', 'startEditForTarget', 'startEditTable'],
+    // v1.1.32「右键插入」新增表格 / 注释块两种类型：
+    //   · computeInsertPadding 多了一个 opts.kind 参数，补空行判据按类型分支；
+    //   · startInsertEditor 的文案、占位符、提交分支、toast 全部按 kind 走。
+    // 两者都是整段重写 —— 整函数放行。
+    ['computeInsertPadding', 'startInsertEditor'],
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

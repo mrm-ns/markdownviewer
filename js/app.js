@@ -5282,12 +5282,53 @@
     return null;
   }
 
-  function computeInsertPadding(insideBlock, at, lines, newLines) {
+  // 「会吞掉相邻行」的插入内容（v1.1.32）：空行规则与普通正文不同。
+  //   · table 表格：渲染器按「含 | 的行 + 下一行是分隔行」识别表头，随后**连续含 | 的行全部**并入表体
+  //     （循环条件只有「非空且含 |」，不再看分隔行）→ 紧贴表格的正文行会被吃成表体。
+  //     表格两侧因此都必须隔离，且判据要看「相邻行是不是表格行」，不能只看是不是普通段落。
+  //   · quote 引用块：连续的 `>` 行合并成一个 blockquote → 紧贴段落时该段落被并进引用里。
+  //   · fence 围栏代码块（v1.1.32 起）：``` 本身能断开段落、不会吃邻行，但「正文下一行就是 ```」
+  //     源码可读性差、用户改那一行时极易漏掉围栏，所以同样补空行。
+  // 与普通正文 / 列表项相反：隔离的理由是「插入内容会吃邻行」，判据必须看**插入内容**，
+  // 只看邻行（isParagraphLine）对这三种不够。
+  const ISOLATE_INSERT_KINDS = { table: 1, quote: 1, fence: 1 };
+
+  // 相邻行会不会被「表格」吞进表体：含 `|` 的非空行都算（与渲染器 while 循环同口径），
+  // 另外标题 / 围栏 / 引用 / 列表项 / 分隔线自带块边界，不会被吃。
+  // 不直接复用 isTableSourceLine：那个函数定义在文件靠前的「表格就地编辑」段（与渲染器共口径），
+  // 这里只是借用同一判据，避免两处口径各写一份正则而慢慢走偏。
+  function isTableRowLine(line) {
+    if (line == null) return false;
+    const t = String(line).trim();
+    if (t === '' || t.indexOf('|') < 0) return false;
+    return !/^#{1,6}\s/.test(t) && !/^```/.test(t) && !/^>/.test(t) &&
+      !/^([-*+]|\d+\.)\s/.test(t) && !/^(-{3,}|\*{3,}|_{3,})$/.test(t);
+  }
+
+  // opts.kind：'text'（默认）/ 'code' / 'table' / 'quote'，只影响补空行，不影响插入行号
+  function computeInsertPadding(insideBlock, at, lines, newLines, opts) {
     if (!lines || !lines.length) return { lead: false, trail: false };
     if (insideBlock) return { lead: false, trail: false };
+    const kind = (opts && opts.kind) || 'text';
+    const prevLine = at > 0 ? lines[at - 1] : null;
+    const nextLine = at < lines.length ? lines[at] : null;
+    const firstNew = firstNonEmptyLine(newLines);
+    const lastNew = lastNonEmptyLine(newLines);
+
+    if (ISOLATE_INSERT_KINDS[kind] === 1) {
+      // 表格：上一行本身就是表格行时也必须隔离 —— 否则新表头会被并进上一张表的表体
+      if (kind === 'table') {
+        return {
+          lead: isTableRowLine(prevLine),
+          trail: isTableRowLine(nextLine) || isParagraphLine(nextLine)
+        };
+      }
+      // 引用块 / 围栏：紧贴普通段落会被并进同一块，紧贴其它块天然断开
+      return { lead: isParagraphLine(prevLine), trail: isParagraphLine(nextLine) };
+    }
     return {
-      lead: isParagraphLine(at > 0 ? lines[at - 1] : null) && isParagraphLine(firstNonEmptyLine(newLines)),
-      trail: isParagraphLine(at < lines.length ? lines[at] : null) && isParagraphLine(lastNonEmptyLine(newLines))
+      lead: isParagraphLine(prevLine) && isParagraphLine(firstNew),
+      trail: isParagraphLine(nextLine) && isParagraphLine(lastNew)
     };
   }
   // === INSERT_PAD_END ===
@@ -5592,8 +5633,55 @@
     return dl;
   }
 
-  // 在当前处插入文本块 / 代码块；ctx 由 makeInsertContext / resolveBlankInsertContext 提供
+  // 把用户在编辑框里的输入转成要落盘的源码行（不含前后隔离空行，那由 computeInsertPadding 决定）。
+  // 抽成纯函数是为了能脱离浏览器直接断言「表格/注释块插入后渲染出来的确实是 <table> / <blockquote>」。
+  function buildInsertContent(kind, raw) {
+    const text = String(raw == null ? '' : raw).replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    if (kind === 'quote') return quoteTemplate(text);
+    if (kind === 'table') {
+      // 表格缺分隔行时渲染器只会当普通段落 → 这里补一行，保证落下去的是真表格
+      const rows = text.split('\n');
+      const hasSep = rows.length > 1 && /^\s*\|?[\s:\-|]+\|?\s*$/.test(rows[1]) && rows[1].indexOf('-') >= 0;
+      if (!hasSep) {
+        const cols = Math.max(1, cutRowCells(rows[0] || '').length);
+        return [rows[0] || '| 列 1 |'].concat(['|' + new Array(cols + 1).join(' --- |')], rows.slice(1));
+      }
+      return rows;
+    }
+    return text.split('\n');
+  }
+
+  // 插入对象的模板（v1.1.32）。表格 / 注释块的模板既用于编辑框预填，也用于「空内容时兜底」：
+  //   · 表格必须有分隔行 `| --- |`，否则渲染器识别不到表头（见 22-core-inline-html.js 的表格分支）；
+  //   · 注释块逐行加 `> `，连续行才会合并成同一个 blockquote。
+  const INSERT_TABLE_TEMPLATE = ['| 列 1 | 列 2 | 列 3 |', '| --- | --- | --- |', '| 内容 | 内容 | 内容 |'];
+
+  function insertKindLabel(kind) {
+    if (kind === 'code') return '插入代码块';
+    if (kind === 'table') return '插入表格（首行表头 + 分隔行，3 列起步）';
+    if (kind === 'quote') return '插入注释块（> 引用块）';
+    return '插入文本块（按 Markdown 渲染）';
+  }
+
+  function insertDoneLabel(kind) {
+    if (kind === 'code') return '已插入代码块';
+    if (kind === 'table') return '已插入表格';
+    if (kind === 'quote') return '已插入注释块';
+    return '已插入文本块';
+  }
+
+  // 把用户在编辑框里写的「注释内容」变成引用块源码：逐行加 `> `，空行写成 `>`
+  //（空行也要前缀，否则引用块被空行截成两个）。
+  function quoteTemplate(text) {
+    return String(text == null ? '' : text).replace(/\r\n/g, '\n').split('\n').map(function (l) {
+      const t = l.replace(/^\s*>\s?/, '');     // 用户自己写了 "> " 就不再重复加
+      return t.trim() === '' ? '>' : '> ' + t;
+    });
+  }
+
+  // 在当前处插入文本块 / 代码块 / 表格 / 注释块；ctx 由 makeInsertContext / resolveBlankInsertContext 提供
   function startInsertEditor(ctx, kind) {
+    if (kind !== 'code' && kind !== 'table' && kind !== 'quote') kind = 'text';
     if (!ctx) {
       toast('无法确定插入位置');
       return;
@@ -5623,7 +5711,7 @@
 
     const label = document.createElement('div');
     label.className = 'insert-label';
-    label.textContent = kind === 'code' ? '插入代码块' : '插入文本块（按 Markdown 渲染）';
+    label.textContent = insertKindLabel(kind);
     wrap.appendChild(label);
 
     let langInput = null;
@@ -5653,7 +5741,13 @@
     textarea.spellcheck = false;
     textarea.placeholder = kind === 'code'
       ? '输入代码…（Ctrl + Enter 确认，Esc 取消）'
-      : '输入文本…（Ctrl + Enter 确认，Esc 取消）';
+      : kind === 'table'
+        ? '输入表格…（首行是表头，第二行必须是 | --- | 分隔行）'
+        : kind === 'quote'
+          ? '输入注释内容…（每行都会自动加上 "> "）'
+          : '输入文本…（Ctrl + Enter 确认，Esc 取消）';
+    // 表格预填模板：多数情况只是改文字，直接从可用的三列表格起步比让人手打分隔行可靠
+    if (kind === 'table') textarea.value = INSERT_TABLE_TEMPLATE.join('\n');
     wrap.appendChild(textarea);
 
     // 「缩进一级」选项：插入时就决定这份内容是与上文平级、还是成为上一项的子内容。
@@ -5750,6 +5844,10 @@
         newLines.push('```' + normalizeFenceLang(rawLang));
         raw.split('\n').forEach(function (l) { newLines.push(l); });
         newLines.push('```');
+      } else if (kind === 'table' || kind === 'quote') {
+        // 表格：缺分隔行时补一行，保证渲染成真 <table>；
+        // 注释块：逐行加 "> "（空行写成 ">"），连续行才会合并成一个 <blockquote>
+        buildInsertContent(kind, raw).forEach(function (l) { newLines.push(l); });
       } else {
         raw.split('\n').forEach(function (l) { newLines.push(l); });
       }
@@ -5759,10 +5857,11 @@
       const lines = state.currentText.split('\n');
       const at = Math.max(0, Math.min(ctx.line, lines.length));
 
-      // 前后补空行：只在「插入内容与相邻行会粘成同一个 <p>」时才补（见 computeInsertPadding）。
-      // 插入列表项 / 围栏 / 引用块时两侧都不补，这样新项能接进原列表并继续缩进成子级。
+      // 前后补空行：只在「插入内容会与相邻行粘成同一个块」时才补（见 computeInsertPadding）。
+      // 插入列表项时两侧都不补，这样新项能接进原列表并继续缩进成子级；
+      // 表格 / 注释块 / 围栏则相反，必须隔离（表格会把紧贴的正文行吃成表体行）。
       // 注意：补空行按「未缩进」的内容判断，空行本身不参与缩进。
-      const pad = computeInsertPadding(!!ctx.insideBlock, at, lines, newLines);
+      const pad = computeInsertPadding(!!ctx.insideBlock, at, lines, newLines, { kind: kind });
       const leadBlank = pad.lead;
       const trailBlank = pad.trail;
 
@@ -5786,7 +5885,7 @@
       // keepInView：插入点通常是用户当前正在看的位置，新块已可见时不要再滚动，
       // 否则会把整个页面推一下（旧行为用 block:'start' 把它顶到最上沿）。
       setTimeout(function () { scrollToSourceLine(firstContentLine, { keepInView: true }); }, 0);
-      toast((kind === 'code' ? '已插入代码块' : '已插入文本块') + (indentOne ? '（已缩进一级）' : ''));
+      toast(insertDoneLabel(kind) + (indentOne ? '（已缩进一级）' : ''));
     }
 
     okBtn.addEventListener('click', function (e) {
@@ -8640,6 +8739,41 @@
         }
 
         // === CTX_MENU_BEGIN ===
+        // 插入对象清单（v1.1.32）：一处定义、两个入口（右键正文块的二级菜单 / 右键空白处的平铺项）共用，
+        // 避免「一处加了表格、另一处漏了」这种半套 UI。
+        // 每项的 title 必须写清落点语义（上方 / 下方 / 在此处）—— 表格和注释块落错位置时
+        // 渲染结果差异很明显（表格会被并进上一张表、注释块会把段落吞进引用里）。
+        const INSERT_KIND_DEFS = [
+          { kind: 'text', label: '📝 文本块', title: '插入一段按 Markdown 渲染的正文' },
+          { kind: 'code', label: '💻 代码块', title: '插入围栏代码块（可指定语言）' },
+          { kind: 'table', label: '📊 表格', title: '插入 3 列 Markdown 表格（含表头与分隔行）' },
+          { kind: 'quote', label: '💬 注释块', title: '插入「> 引用块」，每行自动加 > ' }
+        ];
+
+        function insertKindButtons(side, cls) {
+          return INSERT_KIND_DEFS.map(function (d) {
+            return '<button class="context-menu-item ' + cls + '"' +
+              (side ? ' data-insert-side="' + side + '"' : '') +
+              ' data-insert-kind="' + d.kind + '"' +
+              ' title="' + escapeHtml(d.title + '（' +
+                (side === 'above' ? '上方' : side === 'below' ? '下方' : '在此处') + '）') + '">' +
+              d.label + '</button>';
+          }).join('');
+        }
+
+        // 右键正文块：「插入」二级菜单里 8 项 = 上/下 × 4 种对象。
+        // 分组标签必须带 data-ctx-label：它要参与 positionCtxSubmenu 的折行估算，
+        // 而 .context-menu-item 的选择器会让标签被当成菜单项计算宽度。
+        const INSERT_BLOCK_ITEMS = '<div class="context-menu-group-label" data-ctx-label="1">⬆️ 在上方插入</div>' +
+          insertKindButtons('above', 'ctx-insert') +
+          '<div class="context-menu-sep"></div>' +
+          '<div class="context-menu-group-label" data-ctx-label="1">⬇️ 在下方插入</div>' +
+          insertKindButtons('below', 'ctx-insert');
+        // 右键空白处：「在此处插入」，不带方向（语义见 resolveBlankInsertContext）。
+        // 不渲染分组标签：空白处菜单本身就很短，再加一行标题只会拉长菜单、
+        // 而 clampMenuIntoViewport 是按实测高度摆放的，多出来的高度会挤掉下方空间。
+        const INSERT_BLANK_ITEMS = insertKindButtons('', 'ctx-insert-blank');
+
         // 生成正文右键菜单的 HTML（纯函数：只依赖入参，便于脱离浏览器直接验证结构）
         // opts.insertMode: 'block' 右键正文块（四个插入项收进「插入」二级菜单）
         //                  'blank' 右键空白处（只有两个插入项且没有「编辑」，保持平铺）
@@ -8693,15 +8827,13 @@
                 '<span class="ctx-submenu-arrow">▸</span>' +
               '</button>' +
               '<div class="context-submenu context-menu">' +
-                '<button class="context-menu-item ctx-insert" data-insert-side="above" data-insert-kind="text">⬆️ 上方插入文本块</button>' +
-                '<button class="context-menu-item ctx-insert" data-insert-side="below" data-insert-kind="text">⬇️ 下方插入文本块</button>' +
-                '<button class="context-menu-item ctx-insert" data-insert-side="above" data-insert-kind="code">⬆️ 上方插入代码块</button>' +
-                '<button class="context-menu-item ctx-insert" data-insert-side="below" data-insert-kind="code">⬇️ 下方插入代码块</button>' +
+                INSERT_BLOCK_ITEMS +
               '</div>' +
             '</div>';
           } else if (o.insertMode === 'blank') {
-            insertHtml = '<button class="context-menu-item ctx-insert-blank" data-insert-kind="text">➕ 在此处插入文本块</button>' +
-              '<button class="context-menu-item ctx-insert-blank" data-insert-kind="code">➕ 在此处插入代码块</button>';
+            // 空白处菜单：四个插入项直接平铺（各带 .ctx-insert-blank，
+            // 与正文块的 .ctx-insert 一起被悬停预览 / 点击委托的选择器覆盖）。
+            insertHtml = INSERT_BLANK_ITEMS;
           }
           const topHtml = blockHtml + indentHtml;
           return {
@@ -8757,14 +8889,52 @@
         // 两个分支都显式写全 left/right、top/bottom，保证可重复调用（窗口缩放后再开也正确），
         // 否则只写「翻转后」的值会残留上一次的内联样式。
         // 调用时子菜单必须已展开（wrap 带 open），否则量到的宽高为 0。
+        //
+        // v1.1.32：对象从 2 种变成 4 种（文本 / 代码 / 表格 / 注释块），
+        //   · 纵向：子菜单比视口还高时，旧算法「底边贴视口底」会让顶部项跑到视口外、
+        //     而主菜单没有 overflow（§6.9，绝不能加），出视口的部分就是**看不见也点不到**。
+        //     所以放不下时先压缩 item 纵向内边距（最多 3 级），仍放不下才贴顶（至少能看到前几项）；
+        //   · 横向：子菜单自身没有 overflow，折行由 .context-submenu.is-wrapped 的 max-width 完成，
+        //     那几个常量是 css/style.css 里「子菜单折行」段的约定值，改一处必须同步另一处。
+        const SUBMENU_SPACE_Y = 8;
+        // 子菜单项高度压缩档位（px）。默认 --control-height（30px），放不下时逐档压缩。
+        const SUBMENU_ITEM_H_COMPACT = [27, 24, 22];
+        const SUBMENU_WIDE_MIN = 230;   // 可用宽度 ≥ 此值：单行展开（不折行）
+        const SUBMENU_WRAP_W = 210;     // 可用宽度 ≥ 此值：并排 + 折行；再窄就翻到左侧
+
+        // 纵向兜底：子菜单比视口还高时，先压缩项高，仍放不下再整体上移（至少能看到前几项）。
+        // 每一步都**重新量**真实高度 —— 用「项数 × 估算高度」在含分隔线 / 分组标签时会算错。
+        // 位置只按「贴住视口底的绝对目标」写一次，不拿旧 top 做增量，避免重复调用时越漂越远。
+        function fitCtxSubmenuHeight(sub, wrapRect) {
+          const avail = window.innerHeight - SUBMENU_SPACE_Y * 2;
+          for (let i = 0; i < SUBMENU_ITEM_H_COMPACT.length; i++) {
+            if (sub.getBoundingClientRect().height <= avail) break;
+            sub.style.setProperty('--ctx-item-h', SUBMENU_ITEM_H_COMPACT[i] + 'px');
+          }
+          const h = sub.getBoundingClientRect().height;
+          // 子菜单是 wrap 的绝对定位子元素：top 相对 wrap 顶（向上展开时则贴 wrap 的 bottom:0）
+          const topNow = sub.style.top === 'auto' || sub.style.top === ''
+            ? wrapRect.bottom - h - wrapRect.top
+            : (parseFloat(sub.style.top) || 0);
+          if (wrapRect.top + topNow + h > window.innerHeight - SUBMENU_SPACE_Y) {
+            sub.style.top = (window.innerHeight - SUBMENU_SPACE_Y - h - wrapRect.top) + 'px';
+            sub.style.bottom = 'auto';
+          }
+        }
+
         function positionCtxSubmenu(menu, wrap) {
           const sub = wrap.querySelector('.context-submenu');
           if (!menu || !sub) return;
           const subRect = sub.getBoundingClientRect();
           if (!subRect.width) return; // 仍未展开则不猜位置
           const menuRect = menu.getBoundingClientRect();
+          const avail = window.innerWidth - menuRect.right;
+          const canRight = avail >= SUBMENU_WIDE_MIN;
+          const canLeft = menuRect.left >= SUBMENU_WIDE_MIN;
 
-          if (window.innerWidth - menuRect.right < subRect.width + 8) {
+          // 横向：右侧够宽就向右展开（不够宽但 ≥ 折行宽度也能并排，靠折行收窄）；
+          // 右侧太窄而左侧够宽 → 翻到左侧。两边都窄时仍向右（纯窄屏：折行是唯一选择）。
+          if (avail < SUBMENU_WRAP_W && canLeft) {
             sub.style.left = 'auto';
             sub.style.right = '100%';
             sub.style.marginLeft = '0';
@@ -8775,15 +8945,25 @@
             sub.style.marginLeft = '2px';
             sub.style.marginRight = '0';
           }
+          // 可用宽度达不到「不折行也能放下」就折行；可重复调用，所以两个方向都要复位内联样式，
+          // 否则先窄后宽时残留的 --ctx-item-h 压缩值会让菜单一直「挤在一起」。
+          if (!canRight) {
+            sub.classList.add('is-wrapped');
+          } else {
+            sub.classList.remove('is-wrapped');
+            sub.style.removeProperty('--ctx-item-h');
+          }
 
           const wrapRect = wrap.getBoundingClientRect();
-          if (window.innerHeight - (wrapRect.top + subRect.height) < 8) {
+          if (window.innerHeight - (wrapRect.top + subRect.height) < SUBMENU_SPACE_Y) {
             sub.style.top = 'auto';
             sub.style.bottom = '0';
           } else {
             sub.style.top = '-5px';   // 抵消子菜单自身的 border + padding，与触发项对齐
             sub.style.bottom = 'auto';
           }
+          // 最后一步：折行后可能重新变高，按实测高度兜底上移（顺序不能提前，否则量到的是旧位置）
+          fitCtxSubmenuHeight(sub, wrapRect);
         }
 
         // 二级菜单的收起定时器：触发项与子菜单之间有 2px 间距，
@@ -8846,9 +9026,9 @@
           // 「更改类型」只对 Markdown 围栏代码块有效；代码文件本身没有围栏，写入会破坏源码
           var isCodeBlock = contentContextTarget && contentContextTarget.tagName === 'PRE' && !isCodeFileBlock;
 
-          // 插入项：右键正文块 → 收进「插入」二级菜单（上/下插入文本块或代码块）；
-          // 右键空白处 → 只有两个插入项、没有「编辑」，用二级菜单反而多一次点击，仍平铺展示。
-          // 代码文件（.py/.js…）整块纯文本渲染，插入 Markdown 围栏会破坏源码，故不提供插入项。
+          // 插入项：右键正文块 → 收进「插入」二级菜单（上/下 × 文本块/代码块/表格/注释块，v1.1.32）；
+          // 右键空白处 → 只有四个插入项、没有「编辑」，用二级菜单反而多一次点击，仍平铺展示。
+          // 代码文件（.py/.js…）整块纯文本渲染，插入 Markdown 表格 / 围栏都会破坏源码，故不提供插入项。
           var insertMode = 'none';
           if (!isCodeFile(state.currentPath)) {
             if (contentInsertBlock) insertMode = 'block';
@@ -9017,6 +9197,21 @@
           'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
       }
 
+      // Esc 逐层关闭（v1.1.32）：先关最内层已展开的二级菜单，再关主菜单。
+      // 旧实现一次 Esc 连主菜单一起关，与系统右键菜单的层次感不一致；
+      // 三层（主菜单 → 插入 → 方向分组）时尤其需要逐层退出。返回值表示「是否消费了这次 Esc」。
+      function escapeContentCtxMenuLayer() {
+        if (!contentCtxMenu || contentCtxMenu.style.display === 'none') return false;
+        var opened = contentCtxMenu.querySelectorAll('.context-submenu-wrap.open');
+        if (opened.length) {
+          Array.prototype.forEach.call(opened, closeCtxSubmenu);
+          hideInsertPreview();
+          return true;
+        }
+        hideContentCtxMenu();
+        return true;
+      }
+
       function hideContentCtxMenu() {
         // 菜单整体隐藏时清掉二级菜单的延迟关闭定时器：
         // 否则它会在菜单已删/已隐藏后再跑一次 closeCtxSubmenu，访问已脱离文档的节点
@@ -9145,7 +9340,7 @@
 
 
       document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') hideContentCtxMenu();
+        if (e.key === 'Escape') escapeContentCtxMenuLayer();
       });
 
       // 撤销改动按钮
@@ -9536,7 +9731,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.31)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.32)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

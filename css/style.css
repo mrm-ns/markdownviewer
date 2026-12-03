@@ -1076,6 +1076,49 @@ body.sidebar-collapsed .sidebar-resizer {
   transform: rotate(90deg);
 }
 
+/* ===== 子菜单折行与分组标签（v1.1.32）=====
+   「插入」子菜单从 4 项变成 8 项（上/下 × 文本/代码/表格/注释块），
+   窗口窄、或翻到主菜单左侧展开时可用宽度不够，单行菜单会被视口裁掉。
+   注意：子菜单自身**不能**用 overflow —— 它会裁掉后代（§6.9 踩过「只看到滚动条」），
+   所以这里是「折行」而不是「滚动」：内容自动换行、高度自然增长，再由 JS 上移贴边。
+   SUBMENU_WRAP_W 与 60-ui-init.js 的常量是同一约定：改一处必须同步另一处。 */
+.context-submenu.is-wrapped {
+  max-width: 230px;
+  display: none;               /* 覆写 .context-submenu 的 display:none，展开态见下一条 */
+}
+
+.context-submenu-wrap.open > .context-submenu.is-wrapped {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+
+.context-submenu.is-wrapped > .context-menu-item,
+.context-submenu.is-wrapped > .context-menu-group-label,
+.context-submenu.is-wrapped > .context-menu-sep {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 子菜单项的高度可被 JS 压缩（放不下时 32 → 28 → 25 → 23px），
+   让 8 项的三层菜单在 768px 高的窗口里也完整可见，而不是顶部几项被推到视口外。
+   用变量而不是就地改 padding：压缩值与默认值只在这一处定义。 */
+.context-submenu .context-menu-item {
+  min-height: var(--ctx-item-h, var(--control-height));
+}
+
+/* 分组标签（「⬆️ 在上方插入」）：纯说明、不可点，因此不给 hover 背景，
+   左内边距与菜单项对齐。 */
+.context-menu-group-label {
+  padding: 4px 10px 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  cursor: default;
+  user-select: none;
+}
+
 
 /* ===== 插入文本块 / 代码块 ===== */
 /* 插入位置预览线：hover 右键菜单里的插入项时显示，仅提示位置，不修改任何内容 */

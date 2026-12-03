@@ -1155,12 +1155,53 @@
     return null;
   }
 
-  function computeInsertPadding(insideBlock, at, lines, newLines) {
+  // 「会吞掉相邻行」的插入内容（v1.1.32）：空行规则与普通正文不同。
+  //   · table 表格：渲染器按「含 | 的行 + 下一行是分隔行」识别表头，随后**连续含 | 的行全部**并入表体
+  //     （循环条件只有「非空且含 |」，不再看分隔行）→ 紧贴表格的正文行会被吃成表体。
+  //     表格两侧因此都必须隔离，且判据要看「相邻行是不是表格行」，不能只看是不是普通段落。
+  //   · quote 引用块：连续的 `>` 行合并成一个 blockquote → 紧贴段落时该段落被并进引用里。
+  //   · fence 围栏代码块（v1.1.32 起）：``` 本身能断开段落、不会吃邻行，但「正文下一行就是 ```」
+  //     源码可读性差、用户改那一行时极易漏掉围栏，所以同样补空行。
+  // 与普通正文 / 列表项相反：隔离的理由是「插入内容会吃邻行」，判据必须看**插入内容**，
+  // 只看邻行（isParagraphLine）对这三种不够。
+  const ISOLATE_INSERT_KINDS = { table: 1, quote: 1, fence: 1 };
+
+  // 相邻行会不会被「表格」吞进表体：含 `|` 的非空行都算（与渲染器 while 循环同口径），
+  // 另外标题 / 围栏 / 引用 / 列表项 / 分隔线自带块边界，不会被吃。
+  // 不直接复用 isTableSourceLine：那个函数定义在文件靠前的「表格就地编辑」段（与渲染器共口径），
+  // 这里只是借用同一判据，避免两处口径各写一份正则而慢慢走偏。
+  function isTableRowLine(line) {
+    if (line == null) return false;
+    const t = String(line).trim();
+    if (t === '' || t.indexOf('|') < 0) return false;
+    return !/^#{1,6}\s/.test(t) && !/^```/.test(t) && !/^>/.test(t) &&
+      !/^([-*+]|\d+\.)\s/.test(t) && !/^(-{3,}|\*{3,}|_{3,})$/.test(t);
+  }
+
+  // opts.kind：'text'（默认）/ 'code' / 'table' / 'quote'，只影响补空行，不影响插入行号
+  function computeInsertPadding(insideBlock, at, lines, newLines, opts) {
     if (!lines || !lines.length) return { lead: false, trail: false };
     if (insideBlock) return { lead: false, trail: false };
+    const kind = (opts && opts.kind) || 'text';
+    const prevLine = at > 0 ? lines[at - 1] : null;
+    const nextLine = at < lines.length ? lines[at] : null;
+    const firstNew = firstNonEmptyLine(newLines);
+    const lastNew = lastNonEmptyLine(newLines);
+
+    if (ISOLATE_INSERT_KINDS[kind] === 1) {
+      // 表格：上一行本身就是表格行时也必须隔离 —— 否则新表头会被并进上一张表的表体
+      if (kind === 'table') {
+        return {
+          lead: isTableRowLine(prevLine),
+          trail: isTableRowLine(nextLine) || isParagraphLine(nextLine)
+        };
+      }
+      // 引用块 / 围栏：紧贴普通段落会被并进同一块，紧贴其它块天然断开
+      return { lead: isParagraphLine(prevLine), trail: isParagraphLine(nextLine) };
+    }
     return {
-      lead: isParagraphLine(at > 0 ? lines[at - 1] : null) && isParagraphLine(firstNonEmptyLine(newLines)),
-      trail: isParagraphLine(at < lines.length ? lines[at] : null) && isParagraphLine(lastNonEmptyLine(newLines))
+      lead: isParagraphLine(prevLine) && isParagraphLine(firstNew),
+      trail: isParagraphLine(nextLine) && isParagraphLine(lastNew)
     };
   }
   // === INSERT_PAD_END ===
@@ -1465,8 +1506,55 @@
     return dl;
   }
 
-  // 在当前处插入文本块 / 代码块；ctx 由 makeInsertContext / resolveBlankInsertContext 提供
+  // 把用户在编辑框里的输入转成要落盘的源码行（不含前后隔离空行，那由 computeInsertPadding 决定）。
+  // 抽成纯函数是为了能脱离浏览器直接断言「表格/注释块插入后渲染出来的确实是 <table> / <blockquote>」。
+  function buildInsertContent(kind, raw) {
+    const text = String(raw == null ? '' : raw).replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    if (kind === 'quote') return quoteTemplate(text);
+    if (kind === 'table') {
+      // 表格缺分隔行时渲染器只会当普通段落 → 这里补一行，保证落下去的是真表格
+      const rows = text.split('\n');
+      const hasSep = rows.length > 1 && /^\s*\|?[\s:\-|]+\|?\s*$/.test(rows[1]) && rows[1].indexOf('-') >= 0;
+      if (!hasSep) {
+        const cols = Math.max(1, cutRowCells(rows[0] || '').length);
+        return [rows[0] || '| 列 1 |'].concat(['|' + new Array(cols + 1).join(' --- |')], rows.slice(1));
+      }
+      return rows;
+    }
+    return text.split('\n');
+  }
+
+  // 插入对象的模板（v1.1.32）。表格 / 注释块的模板既用于编辑框预填，也用于「空内容时兜底」：
+  //   · 表格必须有分隔行 `| --- |`，否则渲染器识别不到表头（见 22-core-inline-html.js 的表格分支）；
+  //   · 注释块逐行加 `> `，连续行才会合并成同一个 blockquote。
+  const INSERT_TABLE_TEMPLATE = ['| 列 1 | 列 2 | 列 3 |', '| --- | --- | --- |', '| 内容 | 内容 | 内容 |'];
+
+  function insertKindLabel(kind) {
+    if (kind === 'code') return '插入代码块';
+    if (kind === 'table') return '插入表格（首行表头 + 分隔行，3 列起步）';
+    if (kind === 'quote') return '插入注释块（> 引用块）';
+    return '插入文本块（按 Markdown 渲染）';
+  }
+
+  function insertDoneLabel(kind) {
+    if (kind === 'code') return '已插入代码块';
+    if (kind === 'table') return '已插入表格';
+    if (kind === 'quote') return '已插入注释块';
+    return '已插入文本块';
+  }
+
+  // 把用户在编辑框里写的「注释内容」变成引用块源码：逐行加 `> `，空行写成 `>`
+  //（空行也要前缀，否则引用块被空行截成两个）。
+  function quoteTemplate(text) {
+    return String(text == null ? '' : text).replace(/\r\n/g, '\n').split('\n').map(function (l) {
+      const t = l.replace(/^\s*>\s?/, '');     // 用户自己写了 "> " 就不再重复加
+      return t.trim() === '' ? '>' : '> ' + t;
+    });
+  }
+
+  // 在当前处插入文本块 / 代码块 / 表格 / 注释块；ctx 由 makeInsertContext / resolveBlankInsertContext 提供
   function startInsertEditor(ctx, kind) {
+    if (kind !== 'code' && kind !== 'table' && kind !== 'quote') kind = 'text';
     if (!ctx) {
       toast('无法确定插入位置');
       return;
@@ -1496,7 +1584,7 @@
 
     const label = document.createElement('div');
     label.className = 'insert-label';
-    label.textContent = kind === 'code' ? '插入代码块' : '插入文本块（按 Markdown 渲染）';
+    label.textContent = insertKindLabel(kind);
     wrap.appendChild(label);
 
     let langInput = null;
@@ -1526,7 +1614,13 @@
     textarea.spellcheck = false;
     textarea.placeholder = kind === 'code'
       ? '输入代码…（Ctrl + Enter 确认，Esc 取消）'
-      : '输入文本…（Ctrl + Enter 确认，Esc 取消）';
+      : kind === 'table'
+        ? '输入表格…（首行是表头，第二行必须是 | --- | 分隔行）'
+        : kind === 'quote'
+          ? '输入注释内容…（每行都会自动加上 "> "）'
+          : '输入文本…（Ctrl + Enter 确认，Esc 取消）';
+    // 表格预填模板：多数情况只是改文字，直接从可用的三列表格起步比让人手打分隔行可靠
+    if (kind === 'table') textarea.value = INSERT_TABLE_TEMPLATE.join('\n');
     wrap.appendChild(textarea);
 
     // 「缩进一级」选项：插入时就决定这份内容是与上文平级、还是成为上一项的子内容。
@@ -1623,6 +1717,10 @@
         newLines.push('```' + normalizeFenceLang(rawLang));
         raw.split('\n').forEach(function (l) { newLines.push(l); });
         newLines.push('```');
+      } else if (kind === 'table' || kind === 'quote') {
+        // 表格：缺分隔行时补一行，保证渲染成真 <table>；
+        // 注释块：逐行加 "> "（空行写成 ">"），连续行才会合并成一个 <blockquote>
+        buildInsertContent(kind, raw).forEach(function (l) { newLines.push(l); });
       } else {
         raw.split('\n').forEach(function (l) { newLines.push(l); });
       }
@@ -1632,10 +1730,11 @@
       const lines = state.currentText.split('\n');
       const at = Math.max(0, Math.min(ctx.line, lines.length));
 
-      // 前后补空行：只在「插入内容与相邻行会粘成同一个 <p>」时才补（见 computeInsertPadding）。
-      // 插入列表项 / 围栏 / 引用块时两侧都不补，这样新项能接进原列表并继续缩进成子级。
+      // 前后补空行：只在「插入内容会与相邻行粘成同一个块」时才补（见 computeInsertPadding）。
+      // 插入列表项时两侧都不补，这样新项能接进原列表并继续缩进成子级；
+      // 表格 / 注释块 / 围栏则相反，必须隔离（表格会把紧贴的正文行吃成表体行）。
       // 注意：补空行按「未缩进」的内容判断，空行本身不参与缩进。
-      const pad = computeInsertPadding(!!ctx.insideBlock, at, lines, newLines);
+      const pad = computeInsertPadding(!!ctx.insideBlock, at, lines, newLines, { kind: kind });
       const leadBlank = pad.lead;
       const trailBlank = pad.trail;
 
@@ -1659,7 +1758,7 @@
       // keepInView：插入点通常是用户当前正在看的位置，新块已可见时不要再滚动，
       // 否则会把整个页面推一下（旧行为用 block:'start' 把它顶到最上沿）。
       setTimeout(function () { scrollToSourceLine(firstContentLine, { keepInView: true }); }, 0);
-      toast((kind === 'code' ? '已插入代码块' : '已插入文本块') + (indentOne ? '（已缩进一级）' : ''));
+      toast(insertDoneLabel(kind) + (indentOne ? '（已缩进一级）' : ''));
     }
 
     okBtn.addEventListener('click', function (e) {
