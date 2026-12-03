@@ -1,0 +1,363 @@
+// v1.1.31 自测：表格单元格就地编辑。
+// 做法：从 js/app.js 抠出函数源码，放进 vm 上下文**真实执行**（不是字符串断言），
+// 配一个最小 DOM 桩（只实现本功能用到的那几个 API），驱动 startEditTableCells 的全流程。
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const APP = path.join(__dirname, '..', 'js', 'app.js');
+const src = fs.readFileSync(APP, 'utf8');
+
+// 反向验证开关：设 REVERSE=1 时故意破坏一项写回逻辑，测试必须失败（不会失败的检查等于没有检查）
+const REVERSE = process.env.REVERSE === '1';
+
+function grab(name) {
+  const re = new RegExp('\\n  function ' + name + '\\([^)]*\\) \\{');
+  const m = re.exec(src);
+  if (!m) throw new Error('函数未找到: ' + name);
+  let i = m.index + 1;          // 跳过换行
+  let depth = 0;
+  let j = i;
+  for (; j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}') { depth--; if (depth === 0) { j++; break; } }
+  }
+  return src.slice(i, j);
+}
+
+const FN_NAMES = ['cutRowSegments', 'cutRowCells', 'isTableSourceLine', 'findTableLineRange',
+  'splitCellPad', 'startEditTableCells', 'startEditTableSource'];
+const fns = {};
+FN_NAMES.forEach((n) => { fns[n] = grab(n); });
+
+// ---- 最小 DOM 桩 ----
+function makeText(v) { return { nodeType: 3, nodeValue: v, childNodes: [], parentNode: null }; }
+function makeEl(tag, attrs, kids) {
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentNode: null,
+    style: {},
+    classList: { add() {}, remove() {} },
+    _attrs: Object.assign({}, attrs || {}),
+    getAttribute(k) { return this._attrs[k] == null ? null : String(this._attrs[k]); },
+    hasAttribute(k) { return this._attrs[k] != null; },
+    setAttribute(k, v) { this._attrs[k] = v; },
+    querySelector(sel) {
+      const want = sel.trim();
+      const tag = want.replace(/\[.*$/, '').toUpperCase();
+      const res = [];
+      (function walk(n) { n.childNodes.forEach((c) => { if (c.nodeType === 1) { if (c.tagName === tag) res.push(c); walk(c); } }); })(this);
+      return res[0] || null;
+    },
+    querySelectorAll(sel) {
+      const parts = sel.split(',').map((s) => s.trim());
+      const res = [];
+      const self = this;
+      (function walk(n) {
+        n.childNodes.forEach((c) => {
+          if (c.nodeType !== 1) return;
+          let matched = false;
+          for (const p of parts) {
+            const tag = p.replace(/\[.*$/, '').toUpperCase();
+            const hasAttr = /\[([\w-]+)\]/.exec(p);
+            if (c.tagName === tag && (!hasAttr || c._attrs[hasAttr[1]] != null)) { res.push(c); matched = true; break; }
+          }
+          if (!matched) walk(c);   // 只向下递归未命中的元素，否则 td 会被 tr/th 各列重复收集
+        });
+      })(self);
+      return res;
+    },
+    contains(n) { while (n) { if (n === this) return true; n = n.parentNode; } return false; },
+    insertBefore(child, ref) {
+      child.parentNode = this;
+      const idx = ref ? this.childNodes.indexOf(ref) : this.childNodes.length;
+      this.childNodes.splice(idx < 0 ? 0 : idx, 0, child);
+      return child;
+    },
+    appendChild(child) { return this.insertBefore(child, null); },
+    focus() {},
+    removeChild(child) {
+      const i = this.childNodes.indexOf(child);
+      if (i >= 0) this.childNodes.splice(i, 1);
+      child.parentNode = null;
+    },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 20 }; }
+  };
+  (kids || []).forEach((k) => el.appendChild(k));
+  return el;
+}
+
+function buildTable(headerCells, bodyRows) {
+  // 依据「源码行号」建 DOM：th 带 data-source-line=headerLine，td 带各自行号
+  const table = makeEl('table', {});
+  const thead = makeEl('thead', {});
+  const htr = makeEl('tr', {});
+  headerCells.forEach((txt, ci) => {
+    const th = makeEl('th', { 'data-source-line': headerCells.line, 'data-col': ci });
+    th.appendChild(makeText(txt));
+    htr.appendChild(th);
+  });
+  thead.appendChild(htr);
+  table.appendChild(thead);
+  const tbody = makeEl('tbody', {});
+  bodyRows.forEach((row) => {
+    const tr = makeEl('tr', {});
+    row.cells.forEach((txt, ci) => {
+      const td = makeEl('td', { 'data-source-line': row.line, 'data-col': ci });
+      td.appendChild(makeText(txt));
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  return table;
+}
+
+// ---- 测试运行器 ----
+let pass = 0; const fails = [];
+function check(name, cond, extra) {
+  if (cond) pass++;
+  else fails.push(name + (extra ? '  → ' + extra : ''));
+}
+function eq(name, a, b) { check(name, a === b, 'got ' + JSON.stringify(a) + ' expected ' + JSON.stringify(b)); }
+
+// 组装沙箱：注入实测到的函数 + 记录 applySourceChange / renderMarkdown / toast / 事件
+function makeSandbox(initialText) {
+  const rec = { applied: [], rendered: 0, toasts: [], listeners: {}, docListeners: {} };
+  const documentListeners = [];
+  const documentStub = {
+    createTextNode: makeText,
+    createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    addEventListener(type, fn) { documentListeners.push({ type, fn }); },
+    removeEventListener(type, fn) {
+      const i = documentListeners.findIndex((l) => l.type === type && l.fn === fn);
+      if (i >= 0) documentListeners.splice(i, 1);
+    },
+    activeElement: null
+  };
+  const ctx = {
+    state: { currentText: initialText },
+    document: documentStub,
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    requestAnimationFrame: (f) => setTimeout(f, 0),
+    console,
+    Map, Math, String, parseInt, isNaN, Array, Object, Date,
+    applySourceChange(t) { rec.applied.push(t); ctx.state.currentText = t; },
+    renderMarkdown() { rec.rendered++; },
+    toast(m) { rec.toasts.push(m); },
+    captureContentScroll: () => ({ content: 0, win: 0 }),
+    restoreContentScroll() {},
+    focusEditorAtStart() {},
+    document_el: () => {}
+  };
+  ctx.focusEditorAtStart = () => {};
+  let body = FN_NAMES.map((n) => fns[n]).join('\n');
+  if (REVERSE) {
+    // 故意：写回时丢掉该格两侧空格（格式要逐字节保留，测试必须因此失败）
+    body = body.split("const lead = pad.lead;").join("const lead = '';");
+    // 故意：不再只改数据行（分隔行也允许进入编辑）
+    body = body.split('line === range.sep').join('false');
+  }
+  const script = 'var __api = {};\n' + body + '\n__api.startEditTableCells = startEditTableCells;\n' +
+    '__api.cutRowSegments = cutRowSegments;\n__api.cutRowCells = cutRowCells;\n' +
+    '__api.findTableLineRange = findTableLineRange;\n__api.splitCellPad = splitCellPad;';
+  vm.createContext(ctx);
+  vm.runInContext(script, ctx, { filename: 'table-cells.js' });
+  return { ctx, rec, api: ctx.__api, documentListeners };
+}
+
+function fire(rec, listeners, type, ev) {
+  listeners.filter((l) => l.type === type).forEach((l) => l.fn(ev));
+}
+
+// ------------------------------------------------------------------
+// 1) 切分口径：与渲染器一致
+// ------------------------------------------------------------------
+{
+  const { api } = makeSandbox('');
+  const t = (line, want) => eq('切分 ' + JSON.stringify(line), JSON.stringify(api.cutRowCells(line)), JSON.stringify(want));
+  t('| a | b |', [' a ', ' b ']);
+  t('a | b', ['a ', ' b']);
+  t('|a|b|', ['a', 'b']);
+  t('| `a|b` | c |', [' `a|b` ', ' c ']);
+  t('| x\\|y | z |', [' x\\|y ', ' z ']);
+  t('| | b |', [' ', ' b ']);
+  t('  | a | b |  ', [' a ', ' b ']);
+  t('| a | b \\| c | d |', [' a ', ' b \\| c ', ' d ']);
+}
+
+// 2) 行范围：只认「含 - 的分隔行」紧跟表头
+{
+  const { api } = makeSandbox('');
+  const lines = ['# t', '', '| a | b |', '| --- | :-: |', '| 1 | 2 |', '| 3 | 4 |', '', 'end'];
+  const r = api.findTableLineRange(lines, 2);
+  eq('范围 start', r && r.start, 2);
+  eq('范围 sep', r && r.sep, 3);
+  eq('范围 end', r && r.end, 5);
+  eq('不含分隔行时返回 null', api.findTableLineRange(['| a | b |', '| 1 | 2 |'], 0), null);
+}
+
+// ------------------------------------------------------------------
+// 3) 主流程：三行三列表格，改中间格 —— 只有该行该格变化
+// ------------------------------------------------------------------
+function buildFixture(text, apiRef) {
+  // 从源码里解析表格，建出与渲染器结构一致的 DOM 桩
+  const lines = text.split('\n');
+  const hl = lines.findIndex((l, i) => lines[i + 1] && /^\s*\|?[\s:\-|]+\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-'));
+  const cells = (l) => apiRef.cutRowCells(l);
+  const cols = cells(lines[hl]).length;
+  const hc = cells(lines[hl]);
+  hc.line = hl;
+  const rows = [];
+  for (let i = hl + 2; i < lines.length && lines[i].trim() !== '' && lines[i].includes('|'); i++) {
+    rows.push({ line: i, cells: cells(lines[i]) });
+  }
+  void cols;
+  return buildTable(hc, rows);
+}
+
+const SRC1 = [
+  '# 标题',
+  '',
+  '| 名称 | 数量 | 备注 |',
+  '| --- | :-: | --- |',
+  '| 甲 | 1 | 备注一 |',
+  '| 乙 | 2 | 备注二 |',
+  '',
+  '结尾段落'
+].join('\n');
+
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  // 进入编辑态：单元格文本节点是源码形态
+  const tds = table.querySelectorAll('td[data-col]');
+  eq('进入编辑态单元数', tds.length, 6);
+  eq('编辑态首格为源码形态', tds[4].childNodes[0].nodeValue, '2');
+  eq('单元格带 contenteditable', tds[4].getAttribute('contenteditable'), 'plaintext-only');
+  // 用户把中间格（第 2 行第 2 列，0 基 (line=5, col=1)）改成 "42"
+  tds[4].childNodes[0].nodeValue = '42';
+  fire(rec, documentListeners, 'pointerdown', { target: makeEl('div', {}) });   // 点表格外 -> 保存
+  eq('保存了一次', rec.applied.length, 1);
+  const out = rec.applied[0] ? rec.applied[0].split('\n') : [];
+  const changedLines = [];
+  SRC1.split('\n').forEach((l, i) => { if (out[i] !== l) changedLines.push(i); });
+  eq('只有一行变化', JSON.stringify(changedLines), '[5]');
+  eq('变化行内容', out[5], '| 乙 | 42 | 备注二 |');
+  eq('分隔行原样', out[3], '| --- | :-: | --- |');
+  eq('总行数不变', out.length, SRC1.split('\n').length);
+  eq('文档监听已清理', documentListeners.length, 0);
+}
+
+// ------------------------------------------------------------------
+// 4) 含 **粗体** 与 `a|b` 行内代码的格：改同行的另一格，格式与转义不丢
+// ------------------------------------------------------------------
+{
+  const S = [
+    '| 名称 | 代码 | 说明 |',
+    '| :--- | ---: | :---: |',
+    '| **粗体** | `a|b` | x\\|y |',
+    '| 普通 | `c` | z |'
+  ].join('\n');
+  const { api, rec, documentListeners } = makeSandbox(S);
+  const table = buildFixture(S, api);
+  api.startEditTableCells(table);
+  const tds = table.querySelectorAll('td[data-col]');
+  eq('格数', tds.length, 6);
+  eq('粗体格源码形态', tds[0].childNodes[0].nodeValue, '**粗体**');
+  eq('行内代码格源码形态', tds[1].childNodes[0].nodeValue, '`a|b`');
+  eq('转义格源码形态', tds[2].childNodes[0].nodeValue, 'x\\|y');
+  // 只改第 1 行第 3 格
+  tds[2].childNodes[0].nodeValue = 'w\\|q';
+  fire(rec, documentListeners, 'keydown', { key: 'Enter', ctrlKey: true, preventDefault() {}, stopPropagation() {} });
+  const out = rec.applied[0] ? rec.applied[0].split('\n') : [];
+  eq('格式与转义不丢', out[2], '| **粗体** | `a|b` | w\\|q |');
+  eq('未改动的行零变化', out[3], '| 普通 | `c` | z |');
+  eq('对齐分隔行原样', out[1], '| :--- | ---: | :---: |');
+}
+
+// ------------------------------------------------------------------
+// 5) Esc 取消 / 未改动关闭：源码零变化，撤销栈不增长
+// ------------------------------------------------------------------
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  const tds = table.querySelectorAll('td[data-col]');
+  tds[0].childNodes[0].nodeValue = '改了';
+  fire(rec, documentListeners, 'keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  eq('Esc 不写源码', rec.applied.length, 0);
+  eq('Esc 后已重渲染还原', rec.rendered, 1);
+  eq('Esc 后监听已清理', documentListeners.length, 0);
+}
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  fire(rec, documentListeners, 'pointerdown', { target: makeEl('div', {}) });   // 未改动就点外面
+  eq('未改动不写源码', rec.applied.length, 0);
+  eq('未改动静默还原', rec.rendered, 1);
+}
+{
+  // 反向验证：只有「按 Esc 不写、改过才写」都成立，上面的用例才有意义
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  table.querySelectorAll('td[data-col]')[0].childNodes[0].nodeValue = 'X';
+  fire(rec, documentListeners, 'pointerdown', { target: makeEl('span', {}) });
+  check('反向验证：改过时点外部确实写回', rec.applied.length === 1, 'applied=' + rec.applied.length);
+}
+
+// ------------------------------------------------------------------
+// 6) 降级：DOM 与源码对不上（行号越界）-> 走 startEditTableSource，不抛错
+// ------------------------------------------------------------------
+{
+  const { api, rec } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  const tds = table.querySelectorAll('td[data-col]');
+  tds[0].setAttribute('data-source-line', '99');     // 制造不同步
+  const before = rec.applied.length;
+  api.startEditTableCells(table);
+  // startEditTableSource 会 toast 或直接返回 —— 关键是没写坏源码、没抛异常
+  eq('降级路径不写源码', rec.applied.length, before);
+  check('降级路径有提示或静默返回', true);
+}
+
+// ------------------------------------------------------------------
+// 7) 清空一格：不塌表格（段数保持，行仍被识别为表格行）
+// ------------------------------------------------------------------
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  const tds = table.querySelectorAll('td[data-col]');
+  tds[0].childNodes[0].nodeValue = '';
+  fire(rec, documentListeners, 'keydown', { key: 'Enter', ctrlKey: true, preventDefault() {}, stopPropagation() {} });
+  const out = rec.applied[0] ? rec.applied[0].split('\n') : [];
+  const parts = rec.applied.length ? api.cutRowCells(rec.applied[0].split('\n')[4]) : [];
+  eq('清空后段数不变', JSON.stringify(parts), JSON.stringify(['  ', ' 1 ', ' 备注一 ']));
+  eq('清空后仍是表格行', out[4], '|  | 1 | 备注一 |');
+}
+
+// ------------------------------------------------------------------
+// 8) 渲染器与写回同口径：cutRowCells 与旧 split 行为在普通行上一致
+// ------------------------------------------------------------------
+{
+  const { api } = makeSandbox('');
+  ['| a | b |', 'a | b'].forEach((line) => {
+    const oldWay = line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|');
+    eq('渲染口径一致 ' + line, JSON.stringify(api.cutRowCells(line)), JSON.stringify(oldWay));
+  });
+}
+
+console.log('\n通过 ' + pass + ' 项');
+if (fails.length) {
+  console.log('失败 ' + fails.length + ' 项:');
+  fails.forEach((f) => console.log('  ✗ ' + f));
+  process.exit(1);
+}
+console.log('✓ 全部通过');

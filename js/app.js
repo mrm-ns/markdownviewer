@@ -1108,7 +1108,7 @@
   }
 
   function builtinTableRow(line) {
-    return line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|');
+    return cutRowCells(line);
   }
 
   function builtinParseList(lines, start, baseOffset) {
@@ -3242,7 +3242,7 @@
   // ---------- 编辑模式与「点编辑」的分发（v1.1.26） ----------
   // 两种编辑面：
   //   · 分块编辑（'block'，默认）：只把被点的那个块换成 textarea ——
-  //     startEditTextElement / startEditCodeBlock / startEditTable / startEditCodeFile，**失焦即保存**；
+  //     startEditTextElement / startEditCodeBlock / startEditTableCells / startEditCodeFile，**失焦即保存**；
   //   · 整页编辑（'page'）：弹出覆盖全屏的弹层，编辑**整篇源码**，**必须显式保存**（Ctrl+S）。
   //     「失焦即保存」对整篇内容是不可接受的风险：点一下别处就把整篇写回磁盘，误操作代价太大。
   // 菜单里有两个「编辑」分发点（动态菜单 / 静态菜单兜底），一律走 startEditForTarget()，
@@ -3445,7 +3445,7 @@
       else startEditCodeBlock(target);
     } else if (target.tagName === 'TABLE' || target.tagName === 'TD' || target.tagName === 'TH') {
       const tbl = target.tagName === 'TABLE' ? target : target.closest('table');
-      if (tbl) startEditTable(tbl);
+      if (tbl) startEditTableCells(tbl);   // v1.1.31：单元格就地编辑（降级路径见 startEditTableSource）
       else startEditTextElement(target);
     } else {
       startEditTextElement(target);
@@ -4501,8 +4501,325 @@
     });
   }
 
-  // 编辑整个表格的 Markdown 源码（右键表格 -> 编辑）
-  function startEditTable(table) {
+  // ---------- 表格单元格就地编辑（v1.1.31） ----------
+  // 右键表格 -> 编辑：**表格仍是表格**，每个单元格直接改内容，不再把整张表降级成源码 textarea。
+  //
+  // 定位口径直接复用渲染器写进 DOM 的属性（js/22-core-inline-html.js 的 th/td 都带
+  // data-source-line + data-col）：某一格 = (sourceLine, col)，不需要重建映射。
+  // 源码切成「段」时必须与渲染器的 cutRowSegments 逐字同口径，否则写回会改坏表格结构：
+  //   · 开头的 `|` 与结尾的 `|` **都不占段**（`| a | b |` -> [' a ', ' b ']）；
+  //   · `\|`（转义竖线）与行内代码里的 `|`（含定界反引号在内）都不是分隔符。
+  // 本轮连续行 = 表头行 + 分隔行 + 表体行；**分隔行（第 2 行）原样保留，只改数据行**。
+
+  // 把一行表格源码切成单元格段，返回 [{ start, end, text }]（start/end 为段在行内的下标区间）。
+  // 渲染器与写回共用这一份实现 —— 两处各写一份迟早走偏。
+  function cutRowSegments(line) {
+    const n = line.length;
+    let i = 0;
+    while (i < n && (line[i] === ' ' || line[i] === '\t')) i++;
+    let after = -1;                                   // 结尾 `|` 的下标（无则 -1）
+    for (let k = n - 1; k >= i; k--) {
+      const ch = line[k];
+      if (ch === ' ' || ch === '\t') continue;
+      if (ch === '|' && line[k - 1] !== '\\') after = k;
+      break;
+    }
+    // 行内代码：成对反引号串的范围内一律不切分（GFM 里行内代码优先于竖线）
+    const codeRanges = [];
+    let j = i;
+    while (j < n) {
+      if (line[j] !== '`' || line[j - 1] === '\\') { j++; continue; }
+      let run = 0;
+      while (j + run < n && line[j + run] === '`') run++;
+      let m = j + run;
+      let close = -1;
+      while (m < n) {
+        if (line[m] === '`' && line[m - 1] !== '\\') {
+          let run2 = 0;
+          while (m + run2 < n && line[m + run2] === '`') run2++;
+          if (run2 === run) { close = m; break; }
+          m += run2;
+          continue;
+        }
+        m++;
+      }
+      if (close < 0) { j += run; continue; }          // 未闭合：这些反引号按普通字符处理
+      codeRanges.push({ s: j, e: close + run - 1 });
+      j = close + run;
+    }
+    function inCodeAt(pos) {
+      for (let c = 0; c < codeRanges.length; c++) {
+        if (pos >= codeRanges[c].s && pos <= codeRanges[c].e) return true;
+      }
+      return false;
+    }
+    const segs = [];
+    let segStart = i;
+    const stop = after >= 0 ? after : n;
+    // 行首那个 `|` 不占段：从它之后开始切，否则第一段会是空串
+    if (i < n && line[i] === '|') { segStart = i + 1; i++; }
+    for (let p = i; p <= stop; p++) {
+      const isSplit = p === stop || (line[p] === '|' && line[p - 1] !== '\\' && !inCodeAt(p));
+      if (!isSplit) continue;
+      segs.push({ start: segStart, end: p, text: line.slice(segStart, p) });
+      segStart = p + 1;
+      if (p === stop) break;
+    }
+    // 结尾 `|` 之后 / 行尾多出的那一段是空段，丢弃（`| a | b |` 只应有 2 段）
+    while (segs.length > 1 && segs[segs.length - 1].text === '') segs.pop();
+    return segs;
+  }
+
+  // 与前一个切分函数同口径的「按段取值」：表格单元格渲染与写回都走它
+  function cutRowCells(line) {
+    return cutRowSegments(line).map(function (s) { return s.text; });
+  }
+
+  // 该行是否属于表格（与渲染器一致：非空且含 `|`）
+  function isTableSourceLine(line) {
+    return typeof line === 'string' && line.trim() !== '' && line.indexOf('|') >= 0;
+  }
+
+  // 表格在源码中的行范围 { start（表头）, sep（分隔行）, end（末行数据行）}。
+  // 判据与渲染器完全相同（表头行的下一行是「含 - 的分隔行」），因此只会命中渲染器真正当成表格的那几行。
+  function findTableLineRange(lines, headerLine) {
+    if (!lines || !lines.length) return null;
+    if (headerLine < 0 || headerLine >= lines.length) return null;
+    const sepLine = lines[headerLine + 1];
+    if (!isTableSourceLine(lines[headerLine]) || !isTableSourceLine(sepLine)) return null;
+    if (!/^\s*\|?[\s:\-|]+\|?\s*$/.test(sepLine) || sepLine.indexOf('-') < 0) return null;
+    let end = headerLine + 2;
+    while (end < lines.length && isTableSourceLine(lines[end])) end++;
+    return { start: headerLine, sep: headerLine + 1, end: end - 1 };
+  }
+
+  // 单元格段两侧的空格：写回时原样保留，只替换中间的内容
+  function splitCellPad(text) {
+    const m = /^([ \t]*)([\s\S]*?)([ \t]*)$/.exec(String(text));
+    if (!m) return { lead: '', value: String(text), tail: '' };
+    return { lead: m[1], value: m[2], tail: m[3] };
+  }
+
+  // 建立一次「单元格就地编辑」会话。
+  // 保存口径：只替换改过的格的**内容**，行内其余字符（首尾 `|` 的有无、每段两侧空格、
+  // `\|` 转义、行内代码）逐字节不变 —— 只改数据行，分隔行永不参与。
+  function startEditTableCells(table) {
+    if (!table || state.currentText == null) {
+      toast('请先打开一个文档');
+      return;
+    }
+    const lines = state.currentText.replace(/\r\n/g, '\n').split('\n');
+    const headerCell = table.querySelector('th[data-source-line], td[data-source-line]');
+    if (!headerCell) {
+      startEditTableSource(table);   // 没有定位属性：退回整段源码编辑
+      return;
+    }
+    const headerLine = parseInt(headerCell.getAttribute('data-source-line'), 10);
+    const range = findTableLineRange(lines, headerLine);
+    if (!range) {
+      startEditTableSource(table);
+      return;
+    }
+
+    const allCells = Array.prototype.slice.call(table.querySelectorAll('th[data-col], td[data-col]'));
+    const list = [];           // [{ el, line, col, source, lead, tail, host }]
+    let bail = !allCells.length;
+    allCells.forEach(function (el) {
+      if (bail) return;
+      const line = parseInt(el.getAttribute('data-source-line'), 10);
+      const col = parseInt(el.getAttribute('data-col'), 10);
+      if (isNaN(line) || isNaN(col) || line < range.start || line > range.end || line === range.sep) {
+        bail = true;           // DOM 与源码对不上：整体放弃，不做半套编辑
+        return;
+      }
+      const isHead = !!el.parentNode && el.parentNode.parentNode === table;
+      const segs = cutRowSegments(lines[line]);
+      const seg = segs[col];
+      if (col < 0 || !seg || (isHead && line !== range.start)) {
+        bail = true;
+        return;
+      }
+      const pad = splitCellPad(seg.text);
+      // 空单元格（<td></td>）没有文本节点可编辑，本项范围外 -> 退回源码编辑
+      if (!pad.value.trim()) {
+        bail = true;
+        return;
+      }
+      list.push({ el: el, line: line, col: col, source: pad.value, lead: pad.lead, tail: pad.tail });
+    });
+    if (bail || !list.length) {
+      startEditTableSource(table);
+      return;
+    }
+    const cols = Math.max.apply(null, list.map(function (c) { return c.col; })) + 1;
+
+    // ---- 进入编辑态：只换文本节点，**不** innerHTML = '' ----
+    // 与 §6.20(b) 的 <li> 教训同型：格内 <strong>/<a>/<code> 的结构必须留着。
+    // 做法：把格内既有元素全部临时隐藏、只留一个文本节点承载「源码形态」，
+    // 保存时读可见文字，退出时整体重渲染还原（结构不丢，因为源码没被改坏）。
+    const originals = new Map();   // el -> 源码形态原文
+    list.forEach(function (c) {
+      const textNodes = [];
+      (function walk(node) {
+        for (let k = 0; k < node.childNodes.length; k++) {
+          const ch = node.childNodes[k];
+          if (ch.nodeType === 3) textNodes.push(ch);
+          else if (ch.nodeType === 1 && String(ch.tagName).toUpperCase() !== 'BR') walk(ch);
+        }
+      })(c.el);
+      Array.prototype.slice.call(c.el.querySelectorAll('*')).forEach(function (inner) {
+        if (String(inner.tagName).toUpperCase() !== 'BR') inner.style.display = 'none';
+      });
+      let host = textNodes[0];
+      if (!host) {
+        host = document.createTextNode('');
+        c.el.insertBefore(host, c.el.firstChild);
+      }
+      textNodes.slice(1).forEach(function (node) { node.parentNode.removeChild(node); });
+      host.nodeValue = c.source;
+      c.host = host;
+      originals.set(c.el, c.source);
+      if (c.el.classList) c.el.classList.add('is-cell-editing');
+      c.el.setAttribute('contenteditable', 'plaintext-only');
+      c.el.setAttribute('spellcheck', 'false');
+    });
+    const editingCells = list.map(function (c) { return c.el; });
+
+    const prevScroll = captureContentScroll();
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(list[0].el);
+      r.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    } catch (e) { /* 选区不可用不影响编辑 */ }
+    try { list[0].el.focus({ preventScroll: true }); } catch (e2) { try { list[0].el.focus(); } catch (e3) { /* 忽略 */ } }
+    restoreContentScroll(prevScroll);
+    toast('表格进入单元格编辑：Ctrl+Enter 或点表格外保存，Esc 取消');
+
+    // 单元格当前值：取 DOM 可见文字（用户可能删掉了 / 合并了文本节点）
+    function cellValue(c) {
+      let s = '';
+      (function walk(node) {
+        for (let k = 0; k < node.childNodes.length; k++) {
+          const ch = node.childNodes[k];
+          if (ch.nodeType === 3) s += ch.nodeValue || '';
+          else if (ch.nodeType === 1) {
+            const tag = String(ch.tagName || '').toUpperCase();
+            if (tag === 'BR') { s += ' '; continue; }
+            if (ch.style && ch.style.display === 'none') continue;
+            walk(ch);
+            if (tag === 'DIV' || tag === 'P') s += ' ';
+          }
+        }
+      })(c.el);
+      return s.replace(/\r/g, '').replace(/\n/g, ' ').replace(/[\t]+/g, ' ').trim();
+    }
+
+    function restoreRendered() {
+      const saved = captureContentScroll();
+      renderMarkdown(state.currentText);   // 源码未变 -> 重渲染即恢复原样
+      restoreContentScroll(saved);
+    }
+
+    // 会话是否还在：finish 会把它置空，从而让后续的 pointerdown / keydown 全部变成空操作
+    let session = true;
+
+    function finish(save) {
+      if (!session) return;
+      session = null;
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+
+      const changed = [];
+      if (save) {
+        list.forEach(function (c) {
+          const now = cellValue(c);
+          if (now !== originals.get(c.el)) changed.push({ c: c, value: now });
+        });
+      }
+      if (!changed.length) {
+        restoreRendered();     // 未改动 / Esc：源码零变化，撤销栈不增长
+        return;
+      }
+      const out = lines.slice();
+      const byLine = new Map();
+      changed.forEach(function (item) {
+        if (!byLine.has(item.c.line)) byLine.set(item.c.line, []);
+        byLine.get(item.c.line).push(item);
+      });
+      byLine.forEach(function (items, lineNo) {
+        // 同一行改多格：从后往前替换，前面各段的下标不受影响
+        items.sort(function (a, b) { return b.c.col - a.c.col; });
+        items.forEach(function (item) { writeCell(out, lineNo, item.c.col, item.value); });
+        if (cutRowSegments(out[lineNo]).length !== cols) {
+          console.warn('[Markdown Viewer] 表格行段数与表头不一致', lineNo, out[lineNo]);
+        }
+      });
+      applySourceChange(out.join('\n'));   // 撤销栈 + 重渲染就地保滚动 + 写盘提示
+    }
+
+    // 写回一格：只替换该段的内容，段两侧空格原样保留
+    function writeCell(out, lineNo, col, value) {
+      const segs = cutRowSegments(out[lineNo]);
+      const seg = segs[col];
+      if (!seg) return;
+      let val = String(value).replace(/\r/g, '').replace(/\n/g, ' ').trim();
+      const pad = splitCellPad(seg.text);
+      // 两侧原样沿用；原本两侧都没空格时补一个，避免 `|a|b|` 风格的表格被打成 `|ab|c|`
+      const lead = pad.lead;
+      const tail = pad.tail || (pad.lead ? '' : ' ');
+      const newText = lead + val + tail;
+      out[lineNo] = out[lineNo].slice(0, seg.start) + newText + out[lineNo].slice(seg.end);
+    }
+
+    function onDocPointerDown(e) {
+      const t = e.target;
+      for (let k = 0; k < editingCells.length; k++) {
+        if (editingCells[k] === t || editingCells[k].contains(t)) return;
+      }
+      finish(true);            // 点表格外：保存
+    }
+
+    function onKeyDown(e) {
+      if (!session) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();   // 别让抽屉 / 灯箱 / 整页编辑的 document 级 Esc 跟着响应
+        finish(false);
+        return;
+      }
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(true);
+        return;
+      }
+      if (e.key === 'Tab') {
+        // Tab / Shift+Tab 在格间移动，避免焦点逃到菜单或抽屉
+        e.preventDefault();
+        const idx = editingCells.indexOf(document.activeElement);
+        if (idx < 0) return;
+        const next = editingCells[idx + (e.shiftKey ? -1 : 1)];
+        if (!next) return;
+        const r = document.createRange();
+        r.selectNodeContents(next);
+        r.collapse(false);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        try { next.focus({ preventScroll: true }); } catch (err) { try { next.focus(); } catch (err2) { /* 忽略 */ } }
+      }
+    }
+
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+  }
+
+  // 旧行为（编辑整张表的 Markdown 源码）。**仅作为降级路径**：空单元格、DOM 与源码结构对不上
+  // （例如表格来自嵌套内容）时，宁可退回「整张表当源码编辑」，也不能让「编辑」点了没反应。
+  function startEditTableSource(table) {
     // 表格源码从表头行（data-source-line）开始，到连续表格行结束
     const firstCell = table.querySelector('th, td');
     if (!firstCell) {
@@ -9219,7 +9536,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.30)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.31)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

@@ -42,7 +42,7 @@
   }
 
   function builtinTableRow(line) {
-    return line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|');
+    return cutRowCells(line);
   }
 
   function builtinParseList(lines, start, baseOffset) {

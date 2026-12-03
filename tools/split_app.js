@@ -345,6 +345,8 @@ function cmdCheckAll() {
     //   （现在不是「只翻转 isDark」，而是应用另一个主题槽里的主题），原措辞已不成立。
     /^\s{2}\/\/ ---------- 一键深色（v1\.1\.25） ----------$/,
     /^\s{2}\/\/ 只翻转 isDark（不动配色方案），等价于主题抽屉里的那个复选框，但一次点击完成。$/,
+    // v1.1.31：startEditForTarget 上方「两种编辑面」注释里的函数名清单，startEditTable → startEditTableCells
+    /^\s{2}\/\/     startEditTextElement \/ startEditCodeBlock \/ startEditTable \/ startEditCodeFile，\*\*失焦即保存\*\*；$/,
   ];
   // 整函数重写的白名单：当一次修改是「整段重写」某个函数而不是改几行时，
   // 逐行白名单会膨胀到几十条、失去审计意义。这里按「函数体范围」放行：
@@ -397,18 +399,40 @@ function cmdCheckAll() {
     'openSettingsDrawer',
     // setThemeMode：不再有 tab，只有 tab 按钮存在时才切面板 hidden（避免把折叠区变空白）
     'setThemeMode',
+    // v1.1.31 表格单元格就地编辑：
+    //   · builtinTableRow 改为复用 cutRowCells（渲染与写回同口径）；
+    //   · startEditForTarget 的 TABLE 分支改调 startEditTableCells；
+    //   · 旧 startEditTable 整段（函数头注释 + 签名行）被改名重写为 startEditTableSource，
+    //     其原始行号区间按区间放行，逐行比对必然对不上。
+    ['builtinTableRow', 'startEditForTarget', 'startEditTable'],
   ];
-  const rewrittenRanges = REWRITTEN_FUNCS.map(function (name) {
-    const re = new RegExp('^\\s*(?:async\\s+)?function ' + name + '\\s*\\(');
-    for (let s = 0; s < a.length; s++) {
-      if (!re.test(a[s])) continue;
-      const indent = a[s].match(/^ */)[0];
-      for (let e = s + 1; e < a.length; e++) {
-        if (a[e] === indent + '}') return { name: name, start: s, end: e };
+  // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
+  // 每个名字都独立在基线里找一次，各自成一条区间。
+  const rewrittenRanges = [];
+  REWRITTEN_FUNCS.forEach(function (entry) {
+    const names = Array.isArray(entry) ? entry : [entry];
+    names.forEach(function (name) {
+      const re = new RegExp('^\\s*(?:async\\s+)?function ' + name + '\\s*\\(');
+      for (let s = 0; s < a.length; s++) {
+        if (!re.test(a[s])) continue;
+        const indent = a[s].match(/^ */)[0];
+        for (let e = s + 1; e < a.length; e++) {
+          if (a[e] === indent + '}') { rewrittenRanges.push({ name: name, start: s, end: e }); break; }
+        }
+        break;      // 同名函数只取第一处定义
       }
+    });
+  });
+  // 区间命中：函数本体的「头注释 + 签名行」在基线里属于上一个函数（注释紧贴函数），
+  // 因此把每条区间的起点向前扩到「上一条非空行之后」，确保注释行也被覆盖。
+  // 注释紧贴函数时，基线里它的上面通常是 `}` 或空行 —— 一路向上扩到这样的行为止。
+  rewrittenRanges.forEach(function (rg) {
+    while (rg.start > 0) {
+      const prev = a[rg.start - 1].trim();
+      if (prev === '}' || prev === '{' || prev === '' || prev === '};' || prev === ');') break;
+      rg.start--;
     }
-    return null;
-  }).filter(Boolean);
+  });
   const inRewrittenFunc = function (srcIdx) {
     return rewrittenRanges.some(function (rg) { return srcIdx >= rg.start && srcIdx <= rg.end; });
   };

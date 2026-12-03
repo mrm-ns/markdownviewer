@@ -101,7 +101,7 @@
   // ---------- 编辑模式与「点编辑」的分发（v1.1.26） ----------
   // 两种编辑面：
   //   · 分块编辑（'block'，默认）：只把被点的那个块换成 textarea ——
-  //     startEditTextElement / startEditCodeBlock / startEditTable / startEditCodeFile，**失焦即保存**；
+  //     startEditTextElement / startEditCodeBlock / startEditTableCells / startEditCodeFile，**失焦即保存**；
   //   · 整页编辑（'page'）：弹出覆盖全屏的弹层，编辑**整篇源码**，**必须显式保存**（Ctrl+S）。
   //     「失焦即保存」对整篇内容是不可接受的风险：点一下别处就把整篇写回磁盘，误操作代价太大。
   // 菜单里有两个「编辑」分发点（动态菜单 / 静态菜单兜底），一律走 startEditForTarget()，
@@ -304,7 +304,7 @@
       else startEditCodeBlock(target);
     } else if (target.tagName === 'TABLE' || target.tagName === 'TD' || target.tagName === 'TH') {
       const tbl = target.tagName === 'TABLE' ? target : target.closest('table');
-      if (tbl) startEditTable(tbl);
+      if (tbl) startEditTableCells(tbl);   // v1.1.31：单元格就地编辑（降级路径见 startEditTableSource）
       else startEditTextElement(target);
     } else {
       startEditTextElement(target);
