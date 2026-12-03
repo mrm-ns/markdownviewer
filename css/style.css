@@ -2589,3 +2589,210 @@ body.lightbox-open .content {
   border-color: var(--focus-ring);
   box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
+
+/* ===== 代码块类型选择面板（v1.1.34）=====
+   替代原来的 datalist 输入框：候选恒定全量可见（不随输入筛选），单击即生效。
+   尺寸/圆角/色值一律走 §v1.1.30 的控件 token，深浅主题自动跟随。 */
+.code-lang-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.code-lang-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 96vw);
+  max-height: min(80vh, 640px);
+  background: var(--drawer-bg);
+  border: 1px solid var(--drawer-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.code-lang-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--drawer-border);
+  flex-shrink: 0;
+}
+
+.code-lang-title-wrap {
+  min-width: 0;
+}
+
+.code-lang-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* 当前类型单独一行：用户打开面板第一眼要能确认「现在是哪个」 */
+.code-lang-current {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-lang-close {
+  flex-shrink: 0;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius-sm);
+  cursor: pointer;
+}
+
+.code-lang-close:hover {
+  color: var(--app-fg);
+  background: var(--btn-hover);
+  border-color: var(--btn-border);
+}
+
+/* 分组排成两栏：短组（通用 / Shell / 编程语言）各自一栏，面板不至于空着一条长竖带 */
+.code-lang-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 4px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  align-content: start;
+}
+
+/* 分组之间留白靠 padding 而不是 margin-collapse，滚动区顶部才不会被第一组顶掉 */
+/* 组间距交给 .code-lang-body 的 gap；多栏布局里 margin-top 会与 gap 叠成一坨 */
+.code-lang-group {
+  break-inside: avoid;
+}
+
+/* 分组标题不做 text-transform: uppercase —— 标题是中英混排（"Shell / 脚本"），
+   全大写会变成 "SHELL / 脚本"，同一行里两种字形的节奏对不上。 */
+.code-lang-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+/* 用 grid 而不是 flex-wrap：候选长短不一（ini / keepalived / dockerfile），
+   flex 换行后每列宽窄不齐、边界参差；grid 等宽分栏后一眼能扫完一列。 */
+.code-lang-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 6px;
+}
+
+.code-lang-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-height-sm);
+  padding: 0 var(--control-pad-x-sm);
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  line-height: 1;
+  color: var(--app-fg);
+  background: var(--btn-bg);
+  border: 1px solid var(--btn-border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.code-lang-chip:hover {
+  background: var(--btn-hover);
+  border-color: var(--focus-ring);
+}
+
+/* 当前类型：用强调色描边 + 浅底，不填满实色 —— 填满会让「当前」看起来像「已按下」的选中态 */
+.code-lang-chip.is-current {
+  color: var(--active-fg);
+  background: var(--active-bg);
+  border-color: var(--active-fg);
+  font-weight: 600;
+}
+
+.code-lang-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.code-lang-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--drawer-border);
+  flex-shrink: 0;
+}
+
+.code-lang-footer-label {
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.code-lang-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 var(--control-pad-x-sm);
+  font-size: 13px;
+  color: var(--app-fg);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--control-radius);
+  outline: none;
+}
+
+.code-lang-input:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
+}
+
+.code-lang-apply {
+  flex-shrink: 0;
+}
+
+/* 窄屏：两栏会让 "keepalived / dockerfile" 这种长候选各占一行、视觉碎掉，
+   改回单栏；底部「自定义」也不再和输入框挤一行 —— 标签独占一行，输入框 + 应用并排。 */
+@media (max-width: 560px) {
+  .code-lang-mask {
+    padding: 12px;
+  }
+
+  .code-lang-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .code-lang-footer {
+    flex-wrap: wrap;
+  }
+
+  .code-lang-footer-label {
+    flex-basis: 100%;
+  }
+
+  .code-lang-input {
+    flex: 1 1 auto;
+  }
+}

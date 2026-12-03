@@ -410,6 +410,12 @@ function cmdCheckAll() {
     //   · startInsertEditor 的文案、占位符、提交分支、toast 全部按 kind 走。
     // 两者都是整段重写 —— 整函数放行。
     ['computeInsertPadding', 'startInsertEditor'],
+    // v1.1.34 代码块类型选择面板：
+    //   · 旧的 showCodeLangPicker 是 input + datalist（候选按输入内容筛选，当前语言不在
+    //     候选表里时就不出选项），整段换成固定分组面板，一行都对不上；
+    //   · 紧邻的 CODE_LANG_SUGGESTIONS 也从平铺数组改成由 CODE_LANG_GROUPS 派生的 IIFE。
+    // 函数区间的起点会向上扩到「上一条非空行之后」，正好把旧常量与它的两行注释一起覆盖。
+    'showCodeLangPicker',
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

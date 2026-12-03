@@ -134,73 +134,231 @@
     return -1;
   }
 
-  // 常见代码块语言候选（可自定义输入）
-  const CODE_LANG_SUGGESTIONS = ['text', 'bash', 'sh', 'shell', 'zsh', 'ksh', 'python', 'py', 'javascript', 'js', 'json', 'xml', 'yaml', 'yml', 'ini', 'conf', 'nginx', 'apache', 'sql', 'promql', 'keepalived', 'dockerfile', 'docker', 'txt'];
+  // 代码块类型清单（右键 -> 更改类型）：分组 + 一处定义，面板与自检共用。
+  // 分组只是面板的排版依据；渲染器认的是语言标识本身（见 highlightCode / normalizeFenceLang）。
+  //
+  // 只列「规范名」，不列别名：normalizeFenceLang 已把别名全归一（py→python、js/node→javascript、
+  // sh/shell/zsh/ksh→bash、yml→yaml、docker→dockerfile…），表里再摆一份 sh、yml、js
+  // 只会让人多犹豫一次。想用别名的走底部「自定义」输入框。
+  const CODE_LANG_GROUPS = [
+    { title: '通用', items: ['text'] },
+    { title: 'Shell / 脚本', items: ['bash'] },
+    { title: '编程语言', items: ['python', 'javascript'] },
+    { title: '数据 / 标记', items: ['json', 'yaml', 'xml'] },
+    { title: '配置', items: ['ini', 'conf', 'nginx', 'apache', 'keepalived', 'dockerfile'] },
+    { title: '查询', items: ['sql', 'promql'] }
+  ];
 
-  // 浮层：输入/选择语言后回调 onDone(lang)；取消回调 onDone(null)
+  // 面板里按行排列的全部候选（去重、保持分组顺序）
+  const CODE_LANG_SUGGESTIONS = (function () {
+    const seen = {};
+    const out = [];
+    CODE_LANG_GROUPS.forEach(function (g) {
+      g.items.forEach(function (l) {
+        if (!seen[l]) { seen[l] = 1; out.push(l); }
+      });
+    });
+    return out;
+  })();
+
+  // 代码块类型选择面板：打开即列出全部类型，单击一项立即生效。
+  // 回调 onDone(lang)；取消回调 onDone(null)。lang 为空串表示「去掉语言标记」。
+  //
+  // 为什么不再用 datalist（v1.1.34 改）：datalist 的候选是**按输入框当前内容筛选**的，
+  // 打开时输入框里填着当前语言标记 —— 一旦这个标记不在候选表里（手写的 ```mermaid、
+  // ```golang、```Plain Text 之类），候选就被筛成空列表，用户必须先清空输入框才能
+  // 重新看到选项。现在改成固定面板：候选恒定全量可见，输入框只用于「自定义类型」，
+  // 且不参与任何筛选。
   function showCodeLangPicker(current, onDone) {
+    const cur = String(current || '').trim();
+
     const mask = document.createElement('div');
-    mask.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;';
+    mask.className = 'code-lang-mask';
+
     const panel = document.createElement('div');
-    panel.style.cssText = 'background:var(--drawer-bg);border:1px solid var(--drawer-border);border-radius:10px;padding:16px 18px;min-width:280px;box-shadow:0 8px 30px rgba(0,0,0,.25);';
-    const label = document.createElement('div');
-    label.textContent = '代码块类型（留空 = 不带语言标记）';
-    label.style.cssText = 'font-size:13px;font-weight:600;margin-bottom:10px;color:var(--app-fg);';
+    panel.className = 'code-lang-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', '代码块类型');
+
+    const header = document.createElement('div');
+    header.className = 'code-lang-header';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'code-lang-title-wrap';
+    const title = document.createElement('h2');
+    title.className = 'code-lang-title';
+    title.textContent = '代码块类型';
+    const curLine = document.createElement('div');
+    curLine.className = 'code-lang-current';
+    // 空串要写成「无语言标记」，否则这一行看起来像没渲染出来
+    curLine.textContent = '当前：' + (cur ? cur : '无语言标记');
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(curLine);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'code-lang-close';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.textContent = '✕';
+    header.appendChild(titleWrap);
+    header.appendChild(closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'code-lang-body';
+
+    const chips = [];   // 供方向键导航：按 DOM 顺序
+    function makeChip(lang, label) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'code-lang-chip';
+      b.setAttribute('data-lang', lang);
+      b.textContent = label;
+      b.addEventListener('click', function () { close(lang); });
+      chips.push(b);
+      return b;
+    }
+
+    // 「无语言标记」放在最前：它就是空串，等于删掉围栏行上的语言标识
+    const noneRow = document.createElement('div');
+    noneRow.className = 'code-lang-group';
+    const noneTitle = document.createElement('div');
+    noneTitle.className = 'code-lang-group-title';
+    noneTitle.textContent = '移除';
+    const noneGrid = document.createElement('div');
+    noneGrid.className = 'code-lang-grid';
+    noneGrid.appendChild(makeChip('', '无语言标记'));
+    noneRow.appendChild(noneTitle);
+    noneRow.appendChild(noneGrid);
+    body.appendChild(noneRow);
+
+    CODE_LANG_GROUPS.forEach(function (g) {
+      const row = document.createElement('div');
+      row.className = 'code-lang-group';
+      const gt = document.createElement('div');
+      gt.className = 'code-lang-group-title';
+      gt.textContent = g.title;
+      const grid = document.createElement('div');
+      grid.className = 'code-lang-grid';
+      g.items.forEach(function (l) { grid.appendChild(makeChip(l, l)); });
+      row.appendChild(gt);
+      row.appendChild(grid);
+      body.appendChild(row);
+    });
+
+    const footer = document.createElement('div');
+    footer.className = 'code-lang-footer';
+    const customLabel = document.createElement('span');
+    customLabel.className = 'code-lang-footer-label';
+    customLabel.textContent = '自定义';
     const input = document.createElement('input');
     input.type = 'text';
-    input.value = current || '';
-    input.style.cssText = 'width:100%;box-sizing:border-box;padding:6px 8px;font-size:13px;border:1px solid var(--input-border);border-radius:6px;color:var(--app-fg);background:var(--input-bg);outline:none;';
-    const dl = document.createElement('datalist');
-    dl.id = 'code-lang-datalist';
-    CODE_LANG_SUGGESTIONS.forEach(function (l) {
-      const o = document.createElement('option');
-      o.value = l;
-      dl.appendChild(o);
-    });
-    input.setAttribute('list', dl.id);
-    const hint = document.createElement('div');
-    hint.textContent = '可直接输入任意语言标识。';
-    hint.style.cssText = 'font-size:11px;color:var(--muted);margin-top:6px;';
-    const btns = document.createElement('div');
-    btns.style.cssText = 'margin-top:14px;text-align:right;';
-    const ok = document.createElement('button');
-    ok.textContent = '确定';
-    ok.className = 'btn btn-primary';
-    ok.style.cssText = 'margin-left:8px;';
-    const cancel = document.createElement('button');
-    cancel.textContent = '取消';
-    cancel.className = 'btn';
+    input.className = 'code-lang-input';
+    input.placeholder = '如 mermaid / golang（不筛选上面的列表）';
+    input.setAttribute('aria-label', '自定义代码块类型');
+    // 输入框**不预填当前类型**：预填会让「自定义」看起来像在筛选，也是老问题的起点。
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'btn btn-primary code-lang-apply';
+    applyBtn.textContent = '应用';
+    footer.appendChild(customLabel);
+    footer.appendChild(input);
+    footer.appendChild(applyBtn);
 
     let done = false;
     function close(value) {
       if (done) return;
       done = true;
+      document.removeEventListener('keydown', onDocKey, true);
       mask.remove();
       onDone(value);
     }
-    ok.addEventListener('click', function () { close((input.value || '').trim()); });
-    cancel.addEventListener('click', function () { close(null); });
+
+    function chipIndex(el) { return chips.indexOf(el); }
+    function focusChip(i) {
+      if (!chips.length) return;
+      const n = chips.length;
+      const idx = ((i % n) + n) % n;
+      try {
+        chips[idx].focus({ preventScroll: true });
+      } catch (err) {
+        chips[idx].focus();
+      }
+    }
+
+    // 方向键在候选之间移动（行列都是 flex-wrap 后的视觉顺序，按 DOM 顺序走即可），
+    // Home/End 到首尾，Enter/空格选中当前聚焦项 —— 键盘用户不必去点鼠标。
+    function onPanelKey(e) {
+      const active = document.activeElement;
+      const idx = chipIndex(active);
+      if (e.key === 'Escape') { e.preventDefault(); close(null); return; }
+      if (idx < 0) return;  // 焦点不在候选上：交给输入框自己的按键处理
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); focusChip(idx + 1); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); focusChip(idx - 1); }
+      else if (e.key === 'Home') { e.preventDefault(); focusChip(0); }
+      else if (e.key === 'End') { e.preventDefault(); focusChip(chips.length - 1); }
+      else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        close(chips[idx].getAttribute('data-lang') || '');
+      }
+    }
+
+    // Esc 兜底挂在 document 捕获阶段：焦点落在任何子节点上都能关，
+    // 同时阻止抽屉/灯箱等其它 Esc 处理器连带响应（一次 Esc 只关最上面这一层）。
+    function onDocKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(null);
+      }
+    }
+
+    function applyCustom() {
+      close((input.value || '').trim());
+    }
+
+    closeBtn.addEventListener('click', function () { close(null); });
     mask.addEventListener('click', function (e) { if (e.target === mask) close(null); });
+    panel.addEventListener('keydown', onPanelKey);
+    applyBtn.addEventListener('click', applyCustom);
     input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') close((input.value || '').trim());
-      if (e.key === 'Escape') close(null);
+      if (e.key === 'Enter') { e.preventDefault(); applyCustom(); }
     });
 
-    btns.appendChild(cancel);
-    btns.appendChild(ok);
-    panel.appendChild(label);
-    panel.appendChild(input);
-    panel.appendChild(dl);
-    panel.appendChild(hint);
-    panel.appendChild(btns);
+    panel.appendChild(header);
+    panel.appendChild(body);
+    panel.appendChild(footer);
     mask.appendChild(panel);
     document.body.appendChild(mask);
-    try {
-      input.focus({ preventScroll: true }); // 固定浮层，聚焦时不滚动页面
-    } catch (e) {
-      input.focus();
+    document.addEventListener('keydown', onDocKey, true);
+
+    // 标出「当前类型」+ 定初始焦点。
+    // 先按字面找（围栏写 bash 就命中 bash 那枚），找不到再按归一化名字找 ——
+    // 手写的 "Plain Text" / "js" 这类写法也要能落到对应项，否则面板看起来「没有一个是对的」。
+    let startIdx = -1;
+    for (let i = 0; i < chips.length; i++) {
+      if (chips[i].getAttribute('data-lang') === cur) { startIdx = i; break; }
     }
-    input.select();
+    if (startIdx < 0 && cur) {
+      const curNorm = normalizeFenceLang(cur);
+      for (let i = 0; i < chips.length; i++) {
+        const l = chips[i].getAttribute('data-lang');
+        if (l && normalizeFenceLang(l) === curNorm) { startIdx = i; break; }
+      }
+      // 归一化也命中不了（mermaid / golang 这类不在表里的自定义类型）：不高亮任何一项，
+      // 但把「自定义」输入框预填成当前值，用户想改的时候接着改即可。
+      if (startIdx < 0) input.value = cur;
+    }
+    if (startIdx >= 0 && chips[startIdx]) {
+      chips[startIdx].classList.add('is-current');
+      chips[startIdx].setAttribute('aria-current', 'true');
+    }
+    const firstFocus = chips[startIdx >= 0 ? startIdx : 0];
+    if (firstFocus) {
+      try {
+        firstFocus.focus({ preventScroll: true }); // 固定浮层，聚焦时不滚动页面
+      } catch (e) {
+        firstFocus.focus();
+      }
+    }
   }
 
   // 更改代码块类型（右键 -> 更改类型）：改写围栏行的语言标记
