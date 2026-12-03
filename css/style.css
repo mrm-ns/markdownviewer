@@ -1268,6 +1268,144 @@ body.sidebar-collapsed .sidebar-resizer {
   font-size: 12px;
 }
 
+/* ===== 插入表格：可视化编辑面板（v1.1.33）=====
+   用户看到的是「渲染后的表格」，不是 Markdown 源码（源码只在提交时生成）。
+   样式刻意与正文表格同色系（表头灰底、单元格边框），让人一眼看出落下去会是什么样子。 */
+.insert-table-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.insert-table-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.insert-table-scroll {
+  /* 列一多就横向滚动：绝不能让它把 .insert-wrapper 撑宽（会把正文挤变形） */
+  overflow-x: auto;
+  overflow-y: visible;
+  border: 1px solid var(--toolbar-border);
+  border-radius: 6px;
+  background: var(--app-bg);
+}
+
+.insert-table {
+  border-collapse: collapse;
+  font-size: var(--md-text-size, 16px);
+  min-width: 100%;
+}
+
+.insert-table th,
+.insert-table td {
+  border: 1px solid var(--toolbar-border);
+  padding: 0;
+  vertical-align: middle;
+}
+
+/* 列工具条 / 行工具列：窄、居中、不参与选中 */
+.insert-table-colbar th,
+.insert-table-rowtools {
+  background: var(--sidebar-bg);
+  padding: 2px 4px;
+  white-space: nowrap;
+  text-align: center;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+}
+.insert-table-corner {
+  width: 1px;
+}
+.insert-table-rowtools {
+  width: 1px;
+}
+
+.insert-table-tool {
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  cursor: pointer;
+}
+.insert-table-tool:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.18);
+  color: var(--app-fg);
+}
+.insert-table-tool.is-danger:hover:not(:disabled) {
+  color: #d1242f;
+}
+.insert-table-tool:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.insert-table-cell {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 72px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 6px 8px;
+  outline: none;
+}
+.insert-table-cell::placeholder {
+  color: var(--muted);
+  opacity: 0.7;
+}
+.insert-table-cell:focus {
+  background: rgba(64, 132, 255, 0.12);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  border-radius: 2px;
+}
+.insert-table-cell.is-header {
+  background: var(--sidebar-bg);
+  font-weight: 600;
+}
+
+.insert-table-addbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.insert-table-addbar .btn {
+  height: var(--control-height-sm);
+  padding: 0 var(--control-pad-x);
+  font-size: 12px;
+}
+.insert-table-addrow,
+.insert-table-addcol {
+  white-space: nowrap;
+}
+.insert-table-size {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.insert-table-status {
+  font-size: 12px;
+  line-height: 1.5;
+  min-height: 0;
+  color: var(--muted);
+}
+.insert-table-status.is-error {
+  color: #d1242f;
+}
+
 
 /* ===== 内容区 ===== */
 .content {

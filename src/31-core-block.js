@@ -1543,8 +1543,467 @@
     return '已插入文本块';
   }
 
+  // 表格可视化编辑面板（v1.1.33）：
+  //   用户看到的是**渲染样式的表格**（表头灰底 + 边框），点格子就地改文字，点 ＋/－ 加删行列，
+  //   全程不出现 Markdown 源码。源码只在 commit() 里由 tableGridToLines(grid) 生成。
+  //
+  // 三个容易出错的地方：
+  //   1. 单元格用 <input> 而不是 contenteditable：值不会混进 HTML、不产生富文本残留。
+  //   2. 每次结构性操作（加/删行列）都**整块重建**表格：行号列号全部变化，就地打补丁极容易错位。
+  //      重建前先 flush() 把所有 input 的值写回 grid，否则用户刚敲的字会丢。
+  //   3. 「✓ 插入」不依赖失焦：commit() 里先 flush() 再取 grid（见 startInsertEditor）。
+  function buildInsertTableEditor(ctx, wrap) {
+    // 若插入点落在一张已有表格上，直接载入它（相当于「编辑这张表」），否则从空白表格起步
+    let grid = blankTableGrid();
+    const srcLines = state.currentText == null ? [] : state.currentText.split('\n');
+    const found = readTableGridFromLines(srcLines, ctx && ctx.line ? ctx.line : 0);
+    if (found) {
+      grid = { header: found.header.slice(), rows: found.rows.map(function (r) { return r.slice(); }), align: found.align.slice() };
+      if (!grid.rows.length) grid.rows = [new Array(Math.max(1, grid.header.length)).fill('')];
+    }
+
+    const panel = document.createElement('div');
+    panel.className = 'insert-table-panel';
+    wrap.appendChild(panel);
+
+    // 提示条：告诉用户这里是可视化编辑、以及源码会被自动生成（不暴露源码内容本身）
+    const hint = document.createElement('div');
+    hint.className = 'insert-table-hint';
+    hint.textContent = '点格子改文字；用 ＋ / － 增删行列。插入后会自动转成标准 Markdown 表格。';
+    panel.appendChild(hint);
+
+    const scroll = document.createElement('div');
+    scroll.className = 'insert-table-scroll';
+    panel.appendChild(scroll);
+
+    const status = document.createElement('div');
+    status.className = 'insert-table-status';
+    panel.appendChild(status);
+
+    // 底部工具条（加行 / 加列）只建一次，重建表格时不必重复创建
+    const addBar = document.createElement('div');
+    addBar.className = 'insert-table-addbar';
+    const addRowBtn = document.createElement('button');
+    addRowBtn.type = 'button';
+    addRowBtn.className = 'btn insert-table-addrow';
+    addRowBtn.textContent = '＋ 行';
+    addRowBtn.title = '在表格末尾追加一行';
+    addRowBtn.addEventListener('click', function (e) { e.preventDefault(); op('add-row', grid.rows.length); });
+    const addColBtn = document.createElement('button');
+    addColBtn.type = 'button';
+    addColBtn.className = 'btn insert-table-addcol';
+    addColBtn.textContent = '＋ 列';
+    addColBtn.title = '在表格末尾追加一列';
+    addColBtn.addEventListener('click', function (e) { e.preventDefault(); op('add-col', grid.header.length); });
+    const sizeInfo = document.createElement('span');
+    sizeInfo.className = 'insert-table-size';
+    addBar.appendChild(addRowBtn);
+    addBar.appendChild(addColBtn);
+    addBar.appendChild(sizeInfo);
+    panel.appendChild(addBar);
+
+    // 「最后敲进去但还没失焦」的那个格子的值：flush() 用它把 grid 对齐到界面
+    let pending = null;
+
+    function flush() {
+      if (!pending) return;
+      const p = pending;
+      pending = null;
+      const res = applyInsertTableOp(grid, { type: 'set-cell', row: p.row, col: p.col, text: p.input.value });
+      if (res.changed) grid = res.grid;
+    }
+
+    function setStatus(msg, isError) {
+      status.textContent = msg || '';
+      status.className = 'insert-table-status' + (isError ? ' is-error' : '');
+    }
+
+    function focusCell(row, col) {
+      const el = panel.querySelector('[data-cell-row="' + row + '"][data-cell-col="' + col + '"]');
+      if (!el) return;
+      try { el.focus(); } catch (e) { /* 桩环境没有 focus */ }
+      try { el.select(); } catch (e) { /* 同上 */ }
+    }
+
+    // 按「表头行 → 数据行、从左到右」的顺序聚焦下一个格子；越界时回到第一个
+    function focusNextCell(row, col) {
+      const cols = Math.max(1, grid.header.length);
+      const total = (grid.rows.length + 1) * cols;
+      let flat = (row + 1) * cols + col + 1;
+      if (flat >= total) flat = 0;
+      const targetRow = Math.floor(flat / cols) - 1;   // 表头是 -1 行
+      const targetCol = flat % cols;
+      focusCell(targetRow, targetCol);
+    }
+
+    function cellInput(row, col, value, isHeader) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'insert-table-cell' + (isHeader ? ' is-header' : '');
+      input.value = value == null ? '' : value;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.placeholder = isHeader ? '列名' : '内容';
+      input.setAttribute('data-cell-row', String(row));
+      input.setAttribute('data-cell-col', String(col));
+      // 只记「待写回」，不立刻改 grid —— 敲一个字就重建表格会丢焦点、光标也会跳
+      input.addEventListener('input', function () {
+        pending = { row: row, col: col, input: input };
+        setStatus('');
+      });
+      // 回车 / Tab：提交这一格并跳到下一个格子；Shift+Tab 交给浏览器默认行为
+      input.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' && e.key !== 'Tab') return;
+        if (e.key === 'Tab' && e.shiftKey) return;
+        e.preventDefault();
+        flush();
+        focusNextCell(row, col);
+      });
+      input.addEventListener('focus', function () {
+        try { input.select(); } catch (err) { /* 桩环境 */ }
+      });
+      return input;
+    }
+
+    function op(type, index) {
+      flush();
+      const res = applyInsertTableOp(grid, { type: type, index: index });
+      if (!res.changed) {
+        if (res.error) setStatus(res.error, true);
+        return;
+      }
+      grid = res.grid;
+      setStatus('');
+      render(res.focus);
+    }
+
+    function toolButton(kind, index, isAdd, tip) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'insert-table-tool' + (isAdd ? '' : ' is-danger');
+      b.textContent = isAdd ? '＋' : '－';
+      b.title = tip;
+      if (!isAdd && kind === 'col') b.disabled = grid.header.length <= 1;
+      if (!isAdd && kind === 'row') b.disabled = grid.rows.length <= 1;
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (isAdd) op(kind === 'col' ? 'add-col' : 'add-row', index + 1);
+        else op(kind === 'col' ? 'del-col' : 'del-row', index);
+      });
+      return b;
+    }
+
+    function render(focus) {
+      scroll.innerHTML = '';
+      const table = document.createElement('table');
+      table.className = 'insert-table';
+
+      // 第一行是「列工具条」：每列一个 ＋/－，避免把它们塞进窄格子
+      const thead = document.createElement('thead');
+      const colBar = document.createElement('tr');
+      colBar.className = 'insert-table-colbar';
+      const corner = document.createElement('th');
+      corner.className = 'insert-table-corner';
+      corner.textContent = '#';
+      colBar.appendChild(corner);
+      grid.header.forEach(function (name, c) {
+        const th = document.createElement('th');
+        th.className = 'insert-table-coltools';
+        th.appendChild(toolButton('col', c, true, '在右侧插入一列'));
+        th.appendChild(toolButton('col', c, false, '删除这一列'));
+        colBar.appendChild(th);
+      });
+      thead.appendChild(colBar);
+
+      // 表头行：每格前是行工具（表头行没有加行按钮，加行放在数据行上）
+      const headRow = document.createElement('tr');
+      headRow.className = 'insert-table-headrow';
+      const headCorner = document.createElement('th');
+      headCorner.className = 'insert-table-rowtools';
+      headCorner.textContent = '表头';
+      headRow.appendChild(headCorner);
+      grid.header.forEach(function (name, c) {
+        const th = document.createElement('th');
+        th.appendChild(cellInput(-1, c, name, true));
+        headRow.appendChild(th);
+      });
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      grid.rows.forEach(function (row, r) {
+        const tr = document.createElement('tr');
+        const tools = document.createElement('th');
+        tools.className = 'insert-table-rowtools';
+        tools.appendChild(toolButton('row', r, true, '在下方插入一行'));
+        tools.appendChild(toolButton('row', r, false, '删除这一行'));
+        tr.appendChild(tools);
+        row.forEach(function (text, c) {
+          const td = document.createElement('td');
+          td.appendChild(cellInput(r, c, text, false));
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      scroll.appendChild(table);
+
+      sizeInfo.textContent = grid.header.length + ' 列 × ' + (grid.rows.length + 1) + ' 行（含表头）';
+      if (focus) focusCell(focus.row, focus.col);
+    }
+
+    render(null);
+
+    return {
+      el: panel,
+      getGrid: function () { return cloneTableGrid(grid); },
+      flush: flush,
+      firstInput: function () { return panel.querySelector('.insert-table-cell'); }
+    };
+  }
+
   // 把用户在编辑框里写的「注释内容」变成引用块源码：逐行加 `> `，空行写成 `>`
   //（空行也要前缀，否则引用块被空行截成两个）。
+  // === 表格可视化编辑（v1.1.33）===
+  // 表格插入改成「所见即所得」：用户看到的是渲染后的 <table>，点格子就地改文字、点行列按钮加/删，
+  // **全程不出现 Markdown 源码**（用户明确要求「添加表格处改为对用户隐藏源码」）。
+  //
+  // 两条不能破的约束：
+  //   1. 单元格文字里**不能出现裸 `|`**：它是列分隔符，会让 3 列表格的某一行变成 4 列，
+  //      后面整行数据错位（渲染器与导出都按 `|` 切）。所以写入时一律转义成 `\|`。
+  //   2. 表头行与分隔行的**列数必须相等**：因此「加列 / 删列」必须同时改这两行（见 applyInsertTableOp）。
+  //
+  // grid 结构：{ header: [...], rows: [[...], ...], align: [...] }
+  //   align 只保留用户原有分隔行的对齐标记（:--- / :---: / ---:），新加的列一律左对齐。
+
+  // 解析一行 Markdown 表格 → 单元格文字数组（已去转义）。与渲染器的切分口径一致：
+  // 去掉首尾的 `|`，再按「未被转义的 `|`」切分。
+  function splitTableCells(line) {
+    const src = String(line == null ? '' : line);
+    const body = src.replace(/^\s*\|/, '').replace(/\|\s*$/, '');
+    const cells = [];
+    let buf = '';
+    for (let k = 0; k < body.length; k++) {
+      const ch = body.charAt(k);
+      if (ch === '\\' && body.charAt(k + 1) === '|') {
+        buf += '|';
+        k++;
+        continue;
+      }
+      if (ch === '|') {
+        cells.push(buf);
+        buf = '';
+        continue;
+      }
+      buf += ch;
+    }
+    cells.push(buf);
+    if (cells.length === 1 && cells[0].trim() === '') return [];
+    // 面板里只显示文字：整体被反引号包住的单元格（sanitizeTableCell 的「原样显示」写法）脱掉围栏
+    return cells.map(function (c) { return stripTableCellCode(c.trim()); });
+  }
+
+  // 单元格文字 → 可以安全写进一个格子里的文本（`|` 转义、换行折成空格）
+  // 为什么不能只用「行内代码包起来」：内置渲染器的行内代码规则是 /`([^`]+)`/（单个反引号、
+  // 不支持 ``...`` 围栏，也不做首尾空格剥离），`a|b` 包成 `` `a\|b` `` 会渲染成 <code> </code>a\|b<code> </code>。
+  // 所以这里只把「会被内联渲染改写」的记号用 HTML 实体写成字面量：`\` -> &#92;、`*` -> &#42;、
+  // `` ` `` -> &#96;、`_` -> &#95;、`~` -> &#126;。
+  // 反斜杠与竖线必须最后处理：`|` 要变成一个**真正的**反斜杠加竖线（渲染器只认 `\|`）。
+  function tableCellEscapeInline(text) {
+    return String(text == null ? '' : text)
+      .replace(/`/g, '&#96;')
+      .replace(/[*]/g, '&#42;')
+      .replace(/[_]/g, '&#95;')
+      .replace(/[~]/g, '&#126;')
+      .replace(/[\\\\]/g, '&#92;')
+      .replace(/[|]/g, '\\|');
+  }
+
+  // 覆盖转义用的 HTML 实体 → 面板里显示的字面字符（tableCellEscapeInline 的逆操作）
+  const TABLE_CELL_ENTITY_MAP = { '&#92;': '\\', '&#96;': '`', '&#42;': '*', '&#95;': '_', '&#126;': '~' };
+
+  function tableCellUnescapeEntities(text) {
+    return String(text == null ? '' : text)
+      .replace(/&#(?:92|96|42|95|126);/g, function (m) { return TABLE_CELL_ENTITY_MAP[m]; })
+      .replace(/[\\][|]/g, '|');
+  }
+
+  function tableCellNeedsCodeWrap(text) {
+    return /\\|\*\*|__|~~|`|\[[^\]]*\]\(|\*|_/.test(String(text == null ? '' : text));
+  }
+
+  // sanitizeTableCell 的逆操作：把源码里的实体/围栏还原成面板里显示的文字
+  function stripTableCellCode(text) {
+    const s = tableCellUnescapeEntities(text);
+    const m = /^(`+)([\s\S]*?)\1$/.exec(s);
+    if (!m) return s;
+    let inner = m[2];
+    if (inner.length > 1 && inner.charAt(0) === ' ' && inner.charAt(inner.length - 1) === ' ') {
+      inner = inner.slice(1, -1);
+    }
+    return inner;
+  }
+
+  // 单元格文字 → 可以安全写进一个格子里的文本。
+  // 渲染器的单元格解析（cutRowSegments）只把 `\|` 当转义，其余反斜杠原样保留；
+  // 内联渲染 /`([^`]+)`/、/\*\*…\*\*/、/(^|[^*])\*…\*/ 会把裸记号当格式符号吃掉。
+  // 所以：文字里**没有**会被改写的记号时，原样输出（纯文本与 v1.1.32 逐字节一致）；
+  // 有记号时才整体走 tableCellEscapeInline（记号写成 HTML 实体、`|` 最后转义成 `\|`，
+  // 这样用户自己打的 `\|` 也不会被二次转义）。渲染后「输入什么就显示什么」。
+  function sanitizeTableCell(text) {
+    const flat = String(text == null ? '' : text)
+      .replace(/\r?\n/g, ' ')
+      .trim();
+    if (!tableCellNeedsCodeWrap(flat)) return flat.replace(/(^|[^\\])\|/g, '$1\\|');
+    return tableCellEscapeInline(flat);
+  }
+
+  function tableSeparatorCells(count, align) {
+    const out = [];
+    for (let k = 0; k < count; k++) {
+      const a = align && align[k] ? align[k] : '';
+      if (a === 'center') out.push(':---:');
+      else if (a === 'right') out.push('---:');
+      else if (a === 'left') out.push(':---');
+      else out.push('---');
+    }
+    return out;
+  }
+
+  // 行数组 → 一行 Markdown（首尾都补 `|`，与模板同口径：`| 列 1 | 列 2 |`）
+  function formatTableRow(cells) {
+    const list = cells && cells.length ? cells : [''];
+    return '| ' + list.map(function (c) { return sanitizeTableCell(c) || ' '; }).join(' | ') + ' |';
+  }
+
+  // 从源码行里找出表格的「行范围」：表头行 + 分隔行 + 连续的含 `|` 行（与渲染器吞行条件一致）。
+  // 返回 { start, end, header, rows, align, cols } 或 null。
+  function readTableGridFromLines(lines, startLine) {
+    const arr = lines || [];
+    if (!arr.length) return null;
+    const at = Math.max(0, Math.min(startLine || 0, arr.length - 1));
+    let head = at;
+    // 锚点可能落在表格中段，先向上找到表头（遇到空行就停）
+    while (head > 0 && String(arr[head - 1] || '').trim() !== '' && String(arr[head - 1] || '').indexOf('|') >= 0) head--;
+    if (head + 1 >= arr.length) return null;
+    const isSep = function (s) {
+      return /^\s*\|?[\s:\-|]+\|?\s*$/.test(s) && s.indexOf('-') >= 0;
+    };
+    if (!isSep(String(arr[head + 1] || ''))) return null;
+    const header = splitTableCells(arr[head]);
+    const cols = header.length;
+    if (!cols) return null;
+    const sepCells = splitTableCells(arr[head + 1]);
+    const align = sepCells.map(function (c) {
+      const l = c.charAt(0) === ':';
+      const r = c.charAt(c.length - 1) === ':';
+      if (l && r) return 'center';
+      if (r) return 'right';
+      if (l) return 'left';
+      return '';
+    });
+    const rows = [];
+    let k = head + 2;
+    while (k < arr.length && String(arr[k] || '').trim() !== '' && String(arr[k] || '').indexOf('|') >= 0) {
+      const cells = splitTableCells(arr[k]);
+      while (cells.length < cols) cells.push('');
+      rows.push(cells.slice(0, cols));
+      k++;
+    }
+    return { start: head, end: k - 1, header: header, rows: rows, align: align, cols: cols };
+  }
+
+  // grid → 源码行（表头 / 分隔行 / 数据行）。列数以表头为准，每行都补齐到同一列数。
+  function tableGridToLines(grid) {
+    const g = grid || {};
+    const cols = Math.max(1, (g.header || []).length);
+    const norm = function (cells) {
+      const c = (cells || []).slice(0, cols);
+      while (c.length < cols) c.push('');
+      return c;
+    };
+    const out = [formatTableRow(norm(g.header))];
+    out.push('| ' + tableSeparatorCells(cols, g.align).join(' | ') + ' |');
+    (g.rows || []).forEach(function (r) { out.push(formatTableRow(norm(r))); });
+    return out;
+  }
+
+  function cloneTableGrid(grid) {
+    const g = grid || {};
+    return {
+      header: (g.header || []).slice(),
+      rows: (g.rows || []).map(function (r) { return (r || []).slice(); }),
+      align: (g.align || []).slice()
+    };
+  }
+
+  // 对「编辑中」的 grid 应用一个操作，返回新 grid 与要聚焦的目标（新格子）。
+  // 纯函数（只依赖入参），便于脱离浏览器断言「加行列后列数一致、删到最后一列/行会拒绝」。
+  //   {type:'add-row', index} 在 index 之前插入一行（index = rows.length 即追加）
+  //   {type:'del-row', index}
+  //   {type:'add-col', index} 在 index 之前插入一列（index = cols 即追加到最右）
+  //   {type:'del-col', index}
+  //   {type:'set-cell', row: -1(表头) | 数据行下标, col, text}
+  // 返回 { grid, focus: {row, col} | null, changed: bool, error: '' }
+  function applyInsertTableOp(grid, op) {
+    const g = cloneTableGrid(grid);
+    const cols = Math.max(1, g.header.length);
+    const o = op || {};
+    const focus = function (row, col) {
+      const maxCol = Math.max(1, g.header.length) - 1;
+      return { row: row, col: Math.max(0, Math.min(col, maxCol)) };
+    };
+    if (o.type === 'set-cell') {
+      const text = String(o.text == null ? '' : o.text).replace(/\r?\n/g, ' ');  // grid 里存的是「面板文字」，转义只在写源码时做
+      if (o.row < 0) {
+        if (o.col < 0 || o.col >= g.header.length) return { grid: g, focus: null, changed: false, error: '' };
+        if (g.header[o.col] === text) return { grid: g, focus: null, changed: false, error: '' };
+        g.header[o.col] = text;
+      } else {
+        if (!g.rows[o.row] || o.col < 0 || o.col >= cols) return { grid: g, focus: null, changed: false, error: '' };
+        if (g.rows[o.row][o.col] === text) return { grid: g, focus: null, changed: false, error: '' };
+        g.rows[o.row][o.col] = text;
+      }
+      return { grid: g, focus: null, changed: true, error: '' };
+    }
+    if (o.type === 'add-row') {
+      const idx = Math.max(0, Math.min(o.index == null ? g.rows.length : o.index, g.rows.length));
+      g.rows.splice(idx, 0, new Array(cols).fill(''));
+      return { grid: g, focus: focus(idx, 0), changed: true, error: '' };
+    }
+    if (o.type === 'del-row') {
+      if (g.rows.length <= 1) return { grid: g, focus: null, changed: false, error: '表格至少要保留一行数据行' };
+      const idx = Math.max(0, Math.min(o.index == null ? g.rows.length - 1 : o.index, g.rows.length - 1));
+      g.rows.splice(idx, 1);
+      return { grid: g, focus: focus(Math.min(idx, g.rows.length - 1), 0), changed: true, error: '' };
+    }
+    if (o.type === 'add-col') {
+      const idx = Math.max(0, Math.min(o.index == null ? cols : o.index, cols));
+      g.header.splice(idx, 0, '');
+      g.align.splice(idx, 0, '');
+      g.rows.forEach(function (r) { r.splice(idx, 0, ''); });
+      return { grid: g, focus: focus(0, idx), changed: true, error: '' };
+    }
+    if (o.type === 'del-col') {
+      if (cols <= 1) return { grid: g, focus: null, changed: false, error: '表格至少要保留一列' };
+      const idx = Math.max(0, Math.min(o.index == null ? cols - 1 : o.index, cols - 1));
+      g.header.splice(idx, 1);
+      g.align.splice(idx, 1);
+      g.rows.forEach(function (r) { r.splice(idx, 1); });
+      return { grid: g, focus: focus(0, Math.min(idx, g.header.length - 1)), changed: true, error: '' };
+    }
+    return { grid: g, focus: null, changed: false, error: '' };
+  }
+
+  // 新建表格的初始 grid（3 列 2 行，与 v1.1.32 的模板一致，只是不再让用户看源码）
+  function blankTableGrid() {
+    return {
+      header: ['列 1', '列 2', '列 3'],
+      rows: [['内容', '内容', '内容']],
+      align: ['', '', '']
+    };
+  }
+
   function quoteTemplate(text) {
     return String(text == null ? '' : text).replace(/\r\n/g, '\n').split('\n').map(function (l) {
       const t = l.replace(/^\s*>\s?/, '');     // 用户自己写了 "> " 就不再重复加
@@ -1606,22 +2065,26 @@
       wrap.appendChild(langRow);
     }
 
-    const textarea = document.createElement('textarea');
-    textarea.className = 'insert-editor' + (kind === 'code' ? ' insert-code' : '');
-    textarea.name = 'insert-editor';
-    textarea.rows = 1;
-    textarea.autocomplete = 'off';
-    textarea.spellcheck = false;
-    textarea.placeholder = kind === 'code'
-      ? '输入代码…（Ctrl + Enter 确认，Esc 取消）'
-      : kind === 'table'
-        ? '输入表格…（首行是表头，第二行必须是 | --- | 分隔行）'
+    // 表格走「可视化编辑面板」：渲染后的表格外观 + 加行列按钮，**不出现任何 Markdown 源码**
+    // （用户明确要求对用户隐藏源码）。其它三种仍用 textarea。
+    let tableEditor = null;
+    let textarea = null;
+    if (kind === 'table') {
+      tableEditor = buildInsertTableEditor(ctx, wrap);
+    } else {
+      textarea = document.createElement('textarea');
+      textarea.className = 'insert-editor' + (kind === 'code' ? ' insert-code' : '');
+      textarea.name = 'insert-editor';
+      textarea.rows = 1;
+      textarea.autocomplete = 'off';
+      textarea.spellcheck = false;
+      textarea.placeholder = kind === 'code'
+        ? '输入代码…（Ctrl + Enter 确认，Esc 取消）'
         : kind === 'quote'
           ? '输入注释内容…（每行都会自动加上 "> "）'
           : '输入文本…（Ctrl + Enter 确认，Esc 取消）';
-    // 表格预填模板：多数情况只是改文字，直接从可用的三列表格起步比让人手打分隔行可靠
-    if (kind === 'table') textarea.value = INSERT_TABLE_TEMPLATE.join('\n');
-    wrap.appendChild(textarea);
+      wrap.appendChild(textarea);
+    }
 
     // 「缩进一级」选项：插入时就决定这份内容是与上文平级、还是成为上一项的子内容。
     // 只有「插入点上方那一行是列表项」时才可用 —— 缩进的本质是被列表项的嵌套收集逻辑吸收：
@@ -1664,10 +2127,11 @@
 
     // 一行起步：高度只由内容决定，输入换行即增高，删除即缩回
     function autoGrow() {
+      if (!textarea) return;
       textarea.style.height = 'auto';
       textarea.style.height = textarea.scrollHeight + 'px';
     }
-    textarea.addEventListener('input', autoGrow);
+    if (textarea) textarea.addEventListener('input', autoGrow);
 
     // 挂到 DOM 的插入位置（插到锚点前 / 后），使编辑框视觉上就落在插入点
     if (ctx.anchorEl && ctx.anchorEl.isConnected && ctx.anchorEl.parentNode) {
@@ -1680,12 +2144,13 @@
     // 提前滚动，避免聚焦时视图跳动（与现有编辑器一致）
     wrap.scrollIntoView({ block: 'nearest' });
     const savedScroll = captureContentScroll();
+    const focusEl = tableEditor ? tableEditor.firstInput() : textarea;
     try {
-      textarea.focus({ preventScroll: true });
+      if (focusEl) focusEl.focus({ preventScroll: true });
     } catch (e) {
-      textarea.focus();
+      if (focusEl) focusEl.focus();
     }
-    textarea.setSelectionRange(0, 0);
+    if (textarea) textarea.setSelectionRange(0, 0);
     restoreContentScroll(savedScroll);
     autoGrow();
 
@@ -1703,25 +2168,33 @@
       finished = true;
       activeInsertEditor = null;
 
-      const raw = textarea.value.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+      // 表格走可视化面板：源码在这一刻才由 grid 生成（用户全程没见过 Markdown）
+      let raw;
+      const newLines = [];
+      if (kind === 'table') {
+        if (tableEditor) tableEditor.flush();
+        const grid = tableEditor ? tableEditor.getGrid() : blankTableGrid();
+        tableGridToLines(grid).forEach(function (l) { newLines.push(l); });
+        raw = newLines.join('\n');
+      } else {
+        raw = textarea.value.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+      }
       if (!raw.trim()) {
         if (wrap.parentNode) wrap.remove();
         toast('已取消：没有输入内容');
         return;
       }
 
-      const newLines = [];
       if (kind === 'code') {
         const rawLang = (langInput ? langInput.value : '').trim();
         state.lastInsertLang = rawLang;
         newLines.push('```' + normalizeFenceLang(rawLang));
         raw.split('\n').forEach(function (l) { newLines.push(l); });
         newLines.push('```');
-      } else if (kind === 'table' || kind === 'quote') {
-        // 表格：缺分隔行时补一行，保证渲染成真 <table>；
+      } else if (kind === 'quote') {
         // 注释块：逐行加 "> "（空行写成 ">"），连续行才会合并成一个 <blockquote>
         buildInsertContent(kind, raw).forEach(function (l) { newLines.push(l); });
-      } else {
+      } else if (kind !== 'table') {
         raw.split('\n').forEach(function (l) { newLines.push(l); });
       }
 
@@ -1769,15 +2242,29 @@
       e.preventDefault();
       cancel();
     });
-    textarea.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        cancel();
-      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        commit();
-      }
-    });
+    if (textarea) {
+      textarea.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cancel();
+        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          commit();
+        }
+      });
+    }
+    if (tableEditor) {
+      // 表格面板里 Esc 取消、Ctrl+Enter 提交（单元格 input 自己的回车是「结束编辑」，见 buildInsertTableEditor）
+      wrap.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cancel();
+        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          commit();
+        }
+      });
+    }
 
     activeInsertEditor = { wrap: wrap, commit: commit, cancel: cancel };
   }

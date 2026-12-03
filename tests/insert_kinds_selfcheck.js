@@ -367,8 +367,9 @@ ok(/isCodeFile\(state\.currentPath\)/.test(blockSrc) && /代码 \/ 配置文件�
 // 新类型必须被 startInsertEditor 接受，否则会静默退化成文本块
 ok(/kind !== 'code' && kind !== 'table' && kind !== 'quote'/.test(blockSrc),
   'startInsertEditor 接受 table / quote（否则静默退化成文本块）');
-// 提交分支必须把表格 / 注释块转成源码行
-ok(/kind === 'table' \|\| kind === 'quote'/.test(blockSrc), 'commit 里表格 / 注释块走 buildInsertContent');
+// 提交分支：注释块仍走 buildInsertContent；表格在 v1.1.33 起由可视化 grid 生成源码
+ok(/buildInsertContent\(kind, raw\)/.test(blockSrc), 'commit 里注释块走 buildInsertContent');
+ok(/tableGridToLines\(grid\)/.test(blockSrc), 'commit 里表格由 tableGridToLines(grid) 生成源码');
 // 补空行必须把 kind 传下去（漏传会让表格被吞进上一张表）
 ok(/computeInsertPadding\(!!ctx\.insideBlock, at, lines, newLines, \{ kind: kind \}\)/.test(blockSrc),
   'commit 把 kind 交给 computeInsertPadding');
