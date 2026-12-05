@@ -66,6 +66,9 @@ print('图标哈希校验通过，开始备份...')
 # 构建产物（packup.py 生成的便携版 zip）是「打包出来的东西」，不属于源码快照：
 # 留在里面会让每份备份都白胖 300KB 以上，也会随备份一路传下去。
 SKIP_ROOT_FILES = {'markdown-viewer-portable.zip'}
+# 目录级跳过：__pycache__ 是 CPython 的字节码缓存，机器生成、随 Python 版本变化，
+# 任何层级出现都不属于源码快照（运行 .py 脚本或导入本地模块时会自动重建）。
+SKIP_DIR_NAMES = {'__pycache__'}
 files_to_pack = []
 
 for root, dirs, files in os.walk(BASE):
@@ -73,11 +76,19 @@ for root, dirs, files in os.walk(BASE):
     if root == BASE and 'backup' in dirs:
         dirs.remove('backup')   # 不进入 backup 目录
 
+    # 字节码缓存目录剪枝（任意层级）：直接不进入，里面的 .pyc 自然不会被收集
+    for dname in list(dirs):
+        if dname in SKIP_DIR_NAMES:
+            dirs.remove(dname)
+
     for fname in files:
         full_path = os.path.join(root, fname)
         rel_path = os.path.relpath(full_path, BASE)
         # 额外安全过滤：确保不会意外包含 backup 目录下的文件（理论上不会，因为 dirs 已跳过）
         if rel_path.startswith('backup' + os.sep) or rel_path == 'backup':
+            continue
+        # 同上，对 __pycache__ 再做一次路径级兜底（防止 dirs 剪枝被跳过时漏网）
+        if os.sep + '__pycache__' + os.sep in os.sep + rel_path:
             continue
         # 根目录下的构建产物：跳过
         if fname in SKIP_ROOT_FILES and root == BASE:
