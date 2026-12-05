@@ -319,5 +319,47 @@ ok(/\.insert-table-scroll \{[^}]*overflow-x: auto/.test(cssSrc), '表格区可�
 // 表头灰底：一眼看出「这是渲染后的表格」
 ok(/\.insert-table-cell\.is-header \{[^}]*background:/.test(cssSrc), '表头单元格有底色（渲染样式）');
 
+// ------------------------------------------------------------
+// v1.1.36：单元格就地编辑里的结构增删控件（加行/删行、加列/删列）
+// 与 v1.1.33 面板同源：同一套 ＋ / － 符号与「危险动作 is-danger + 置灰」口径。
+// ------------------------------------------------------------
+const cellsSrc = sliceFunction(blockSrc, 'startEditTableCells');
+const structSrc = sliceFunction(blockSrc, 'applyTableStructOp');
+ok(/applyTableStructOp\s*\(/.test(cellsSrc), '单元格编辑接到 applyTableStructOp（不另写一套行列运算）');
+ok(/table-edit-colbar/.test(cellsSrc), '有列头 ＋/－ 行（.table-edit-colbar）');
+ok(/table-edit-rowops/.test(cellsSrc), '每行有行尾 ＋/－（.table-edit-rowops）');
+ok(/table-edit-addrow/.test(cellsSrc), '底部有「＋ 加行 / ＋ 加列」行');
+ok(/'＋'/.test(cellsSrc) && /'－'/.test(cellsSrc), '符号与插入表格面板一致：＋ / －');
+ok(/colSpan = cols \+ 1/.test(cellsSrc), '「加行」行横跨整表（含行尾控件列）');
+ok(/cols <= 1/.test(cellsSrc) && /rowCount <= 1/.test(cellsSrc), '只剩一行 / 一列时删除按钮置灰');
+// 结构操作只能写一次源码（撤销栈只有 20 步，DOM 单改会在重渲染后消失）
+ok((cellsSrc.match(/applySourceChange\(/g) || []).length === 2,
+  '结构操作与保存各只有一处 applySourceChange');
+ok(/function doStructOp\(kind, index\)[\s\S]{0,400}applySourceChange\(res\.lines\.join/.test(cellsSrc),
+  '结构变化走 applySourceChange(res.lines.join(...))');
+ok(/res\.error\) \{ toast\(res\.error\); return; \}/.test(cellsSrc), '被拒绝时留在编辑态并 toast 原因');
+ok(/startEditTableCells\(nextTable, res\.focus\)/.test(cellsSrc), '结构变化后按行号重进编辑并把焦点落到新格');
+// 文档捕获阶段的 pointerdown：控件与表格内部都不能算「点了表格外」
+ok(/table\.contains\(t\)\) return;/.test(cellsSrc), '点表格内部不算「点表格外」（含新控件）');
+ok(/pointerdown[\s\S]{0,200}preventDefault\(\)[\s\S]{0,80}stopPropagation\(\)/.test(cellsSrc),
+  '控件 pointerdown 拦住冒泡，避免立刻保存退出');
+// 空格子必须能进编辑（结构操作造出来的就是空格子）
+ok(!/if \(!pad\.value\.trim\(\)\) \{\s*bail = true/.test(cellsSrc),
+  '空格子不再退回源码编辑（结构操作后能接着填）');
+// 纯函数侧的硬约束
+ok(/表格至少要保留一列/.test(structSrc) && /表格至少要保留一行数据行/.test(structSrc),
+  '拒绝删最后一列 / 最后一行数据行，且给出原因');
+ok(/ln === sepLine \? sepTextFor/.test(structSrc), '加列时分隔行沿用相邻对齐标记（表头/分隔行/数据行同步）');
+ok(!/sanitizeTableCell\(/.test(structSrc), '结构操作不改写既有格文本（格式与转义逐字节保留）');
+
+// CSS 钩子
+['.table-edit-colbar', '.table-edit-colops', '.table-edit-rowops', '.table-edit-addrow',
+  '.table-edit-tool', '.table-edit-corner'].forEach(function (sel) {
+  ok(cssSrc.indexOf(sel) >= 0, 'CSS 钩子存在：' + sel);
+});
+ok(/\.table-edit-tool:disabled \{[^}]*opacity/.test(cssSrc), '置灰按钮有视觉反馈');
+ok(/\.markdown-body table td\.is-cell-editing[^{]*\{[^}]*min-width/.test(cssSrc),
+  '编辑态空格子有最小宽度（空格子仍可点进去）');
+
 console.log('\n' + (failures === 0 ? '  ✓ 共 ' + checks + ' 项断言，失败 0 项' : '  ✗ 共 ' + checks + ' 项断言，失败 ' + failures + ' 项'));
 process.exit(failures === 0 ? 0 : 1);

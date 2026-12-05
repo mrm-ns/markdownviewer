@@ -416,6 +416,13 @@ function cmdCheckAll() {
     //   · 紧邻的 CODE_LANG_SUGGESTIONS 也从平铺数组改成由 CODE_LANG_GROUPS 派生的 IIFE。
     // 函数区间的起点会向上扩到「上一条非空行之后」，正好把旧常量与它的两行注释一起覆盖。
     'showCodeLangPicker',
+    // v1.1.36 表格结构增删（加行 / 删行、加列 / 删列）：
+    //   · startEditTableCells 整段重写 —— 去掉空单元格的 bail（结构操作造出来的正是空格子，
+    //     不能一进就退源码编辑）、列数改成「表头段数 ∪ 最大 data-col」、新增行首/列头 ＋－ 控件
+    //     与「改一次源码 → 重进编辑」的会话重入；签名、bail、焦点、入口 toast 全部变动，
+    //     基线里这 7 行一行都对不上。
+    //   · 新增的顶层 applyTableStructOp 是纯新增函数，不进本清单（基线里没有它）。
+    'startEditTableCells',
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

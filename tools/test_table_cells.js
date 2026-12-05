@@ -27,7 +27,9 @@ function grab(name) {
 }
 
 const FN_NAMES = ['cutRowSegments', 'cutRowCells', 'isTableSourceLine', 'findTableLineRange',
-  'splitCellPad', 'startEditTableCells', 'startEditTableSource'];
+  'splitCellPad', 'startEditTableCells', 'startEditTableSource',
+  // v1.1.36：加行 / 删行、加列 / 删列 的纯函数（结构操作只走它，测试必须直接压它）
+  'applyTableStructOp'];
 const fns = {};
 FN_NAMES.forEach((n) => { fns[n] = grab(n); });
 
@@ -71,6 +73,23 @@ function makeEl(tag, attrs, kids) {
       return res;
     },
     contains(n) { while (n) { if (n === this) return true; n = n.parentNode; } return false; },
+    // v1.1.36 结构控件要用到的几件：tbody.rows、thead.firstChild、元素级事件
+    get rows() {
+      return this.childNodes.filter((n) => n.nodeType === 1 && String(n.tagName).toUpperCase() === 'TR');
+    },
+    get firstChild() { return this.childNodes[0] || null; },
+    _listeners: {},
+    addEventListener(type, fn) {
+      (this._listeners[type] = this._listeners[type] || []).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = this._listeners[type] || [];
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    },
+    dispatch(type, ev) {
+      (this._listeners[type] || []).slice().forEach((fn) => fn(ev || {}));
+    },
     insertBefore(child, ref) {
       child.parentNode = this;
       const idx = ref ? this.childNodes.indexOf(ref) : this.childNodes.length;
@@ -130,7 +149,10 @@ function makeSandbox(initialText) {
   const documentListeners = [];
   const documentStub = {
     createTextNode: makeText,
+    createElement: (tag) => makeEl(tag, {}),
     createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    // 结构操作后要按 data-source-line 找回新表格：桩里返回 null，走「已更新表格结构」提示分支
+    querySelector: () => null,
     addEventListener(type, fn) { documentListeners.push({ type, fn }); },
     removeEventListener(type, fn) {
       const i = documentListeners.findIndex((l) => l.type === type && l.fn === fn);
@@ -160,10 +182,13 @@ function makeSandbox(initialText) {
     body = body.split("const lead = pad.lead;").join("const lead = '';");
     // 故意：不再只改数据行（分隔行也允许进入编辑）
     body = body.split('line === range.sep').join('false');
+    // 故意：加列时不沿用对齐标记（分隔行也插空格）—— 结构操作的同步必须因此失败
+    body = body.split("ln === sepLine ? sepTextFor(out[ln], at) : '   '").join("'   '");
+    // 故意：空格子（原始值为空）不再算「改过」—— 退化成 v1.1.31 的「空格式子存不进去」
+    body = body.split("if (now !== originals.get(c.el)) changed.push").join("if (now && originals.get(c.el) && now !== originals.get(c.el)) changed.push");
   }
-  const script = 'var __api = {};\n' + body + '\n__api.startEditTableCells = startEditTableCells;\n' +
-    '__api.cutRowSegments = cutRowSegments;\n__api.cutRowCells = cutRowCells;\n' +
-    '__api.findTableLineRange = findTableLineRange;\n__api.splitCellPad = splitCellPad;';
+  const exports_ = FN_NAMES.map((n) => '__api.' + n + ' = ' + n + ';').join(String.fromCharCode(10));
+  const script = 'var __api = {};' + String.fromCharCode(10) + body + String.fromCharCode(10) + exports_;
   vm.createContext(ctx);
   vm.runInContext(script, ctx, { filename: 'table-cells.js' });
   return { ctx, rec, api: ctx.__api, documentListeners };
@@ -353,6 +378,225 @@ const SRC1 = [
     eq('渲染口径一致 ' + line, JSON.stringify(api.cutRowCells(line)), JSON.stringify(oldWay));
   });
 }
+
+// ------------------------------------------------------------------
+// 9) v1.1.36 结构操作纯函数 applyTableStructOp：加列 / 删列 / 加行 / 删行
+// ------------------------------------------------------------------
+const ALIGN_SRC = [
+  '| 名称 | 数量 | 备注 |',
+  '| :--- | :-: | ---: |',
+  '| 甲 | 1 | 备注一 |',
+  '| 乙 | 2 | 备注二 |'
+].join('\n');
+
+function rangeOf(api, text) {
+  const lines = text.split('\n');
+  return { lines: lines, range: api.findTableLineRange(lines, 0) };
+}
+
+// 9.1 加列：表头 / 分隔行 / 每一数据行同时多一列
+{
+  const { api } = makeSandbox('');
+  const { lines, range } = rangeOf(api, ALIGN_SRC);
+  const res = api.applyTableStructOp(lines, range, 'add-col', 1);
+  check('加列无错误', !res.error, res.error);
+  eq('加列后总行数不变', res.lines.length, 4);
+  res.lines.forEach((l) => {
+    eq('加列后每行都是 4 段', api.cutRowCells(l).length, 4);
+  });
+  eq('加列：表头', res.lines[0], '| 名称 |   | 数量 | 备注 |');
+  eq('加列：分隔行同步（沿用左邻标记）', res.lines[1], '| :--- | :--- | :-: | ---: |');
+  eq('加列：数据行同步', res.lines[2], '| 甲 |   | 1 | 备注一 |');
+  eq('加列：焦点落在新列', JSON.stringify(res.focus), JSON.stringify({ line: 0, col: 1 }));
+}
+// 9.2 加列在最右：对齐标记沿用最右邻
+{
+  const { api } = makeSandbox('');
+  const { lines, range } = rangeOf(api, ALIGN_SRC);
+  const res = api.applyTableStructOp(lines, range, 'add-col', 3);
+  eq('末尾加列：分隔行沿用最右标记', res.lines[1], '| :--- | :-: | ---: | ---: |');
+}
+// 9.3 删列：三行同时少一列，且不动别的格
+{
+  const { api } = makeSandbox('');
+  const { lines, range } = rangeOf(api, ALIGN_SRC);
+  const res = api.applyTableStructOp(lines, range, 'del-col', 1);
+  check('删列无错误', !res.error, res.error);
+  eq('删列：表头', res.lines[0], '| 名称 | 备注 |');
+  eq('删列：分隔行', res.lines[1], '| :--- | ---: |');
+  eq('删列：数据行', res.lines[2], '| 甲 | 备注一 |');
+  eq('删列：焦点回收', JSON.stringify(res.focus), JSON.stringify({ line: 0, col: 1 }));
+}
+// 9.4 拒绝：只剩一列时不能再删
+{
+  const { api } = makeSandbox('');
+  const one = ['| a |', '| --- |', '| 1 |'];
+  const res = api.applyTableStructOp(one, api.findTableLineRange(one, 0), 'del-col', 0);
+  eq('只剩一列时拒绝删列', res.error, '表格至少要保留一列');
+  check('拒绝时不返回新源码', !res.lines);
+}
+// 9.5 加行 / 删行
+{
+  const { api } = makeSandbox('');
+  const { lines, range } = rangeOf(api, ALIGN_SRC);
+  const add = api.applyTableStructOp(lines, range, 'add-row', 0);
+  check('加行无错误', !add.error, add.error);
+  eq('加行后总行数 +1', add.lines.length, 5);
+  eq('加行：插在该数据行之后', add.lines[3], '|   |   |   |');
+  eq('加行：原来的第二行后移', add.lines[4], '| 乙 | 2 | 备注二 |');
+  eq('加行：焦点在新行首列', JSON.stringify(add.focus), JSON.stringify({ line: 3, col: 0 }));
+  // 删掉刚插入的那一行（数据行下标 1）→ 回到原样
+  const del = api.applyTableStructOp(add.lines, api.findTableLineRange(add.lines, 0), 'del-row', 1);
+  check('删行无错误', !del.error, del.error);
+  eq('删行：回到原样', JSON.stringify(del.lines), JSON.stringify(lines));
+}
+// 9.6 拒绝：只剩一行数据行时不能再删
+{
+  const { api } = makeSandbox('');
+  const one = ['| a | b |', '| --- | --- |', '| 1 | 2 |'];
+  const res = api.applyTableStructOp(one, api.findTableLineRange(one, 0), 'del-row', 0);
+  eq('只剩一行时拒绝删行', res.error, '表格至少要保留一行数据行');
+}
+// 9.7 结构操作不得改坏格内格式：粗体 / 行内代码 / 转义竖线原样保留
+{
+  const { api } = makeSandbox('');
+  const S = ['| 名称 | 代码 | 说明 |', '| --- | --- | --- |', '| **粗体** | `a|b` | x\\|y |'];
+  const res = api.applyTableStructOp(S, api.findTableLineRange(S, 0), 'add-col', 3);
+  eq('加列不碰已有格的格式', res.lines[2], '| **粗体** | `a|b` | x\\|y |   |');
+  const del = api.applyTableStructOp(S, api.findTableLineRange(S, 0), 'del-col', 0);
+  eq('删列不碰其它格的格式', del.lines[2], '| `a|b` | x\\|y |');
+}
+
+// ------------------------------------------------------------------
+// 10) 结构控件的接线：点 ＋ / － 只写一次源码，并退出编辑会话
+// ------------------------------------------------------------------
+function structControls(table) {
+  const thead = table.querySelector('thead');
+  const colbar = thead.firstChild;
+  const colops = colbar.childNodes.filter((n) => n.nodeType === 1 && n.className === 'table-edit-colops');
+  const tbody = table.querySelector('tbody');
+  const rowops = tbody.childNodes
+    .filter((n) => n.nodeType === 1 && String(n.tagName).toUpperCase() === 'TR')
+    .map((tr) => tr.childNodes.filter((n) => n.nodeType === 1 && n.className === 'table-edit-rowops')[0])
+    .filter(Boolean);
+  const addrow = tbody.childNodes.filter((n) => n.nodeType === 1 && n.className === 'table-edit-addrow')[0];
+  return { colbar: colbar, colops: colops, rowops: rowops, addrow: addrow };
+}
+function btnOf(host, i) {
+  return host.childNodes.filter((n) => n.nodeType === 1 && String(n.tagName).toUpperCase() === 'BUTTON')[i];
+}
+
+// 10.1 控件确实被注入到活表格里（不是重画一遍表格）
+{
+  const { api } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  const b = structControls(table);
+  eq('列头控件数 = 列数', b.colops.length, 3);
+  eq('每列两个按钮', b.colops[0].childNodes.length, 2);
+  eq('每行一个行控件', b.rowops.length, 2);
+  check('底部有「加行 / 加列」行', !!b.addrow);
+  eq('加行行横跨 cols+1', b.addrow.firstChild.colSpan, 4);
+  eq('进编辑态时单元格仍可编辑', table.querySelectorAll('td[data-col]')[0].getAttribute('contenteditable'), 'plaintext-only');
+}
+
+// 10.2 点列头 ＋：写一次源码，表头/分隔行/数据行一起多一列
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  btnOf(structControls(table).colops[0], 0).dispatch('click', { preventDefault() {}, stopPropagation() {} });
+  eq('加列只写一次源码', rec.applied.length, 1);
+  const out = rec.applied[0].split('\n');
+  eq('加列：表头 4 段', api.cutRowCells(out[2]).length, 4);
+  eq('加列：分隔行 4 段', out[3], '| --- | --- | :-: | --- |');
+  eq('加列：两数据行都 4 段', api.cutRowCells(out[4]).length + '/' + api.cutRowCells(out[5]).length, '4/4');
+  eq('加列后退出编辑会话', documentListeners.length, 0);
+}
+
+// 10.3 点行尾 －：删掉该数据行
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  btnOf(structControls(table).rowops[0], 1).dispatch('click', { preventDefault() {}, stopPropagation() {} });
+  eq('删行只写一次源码', rec.applied.length, 1);
+  const out = rec.applied[0].split('\n');
+  eq('删行后不再有「甲」这一行', out.some((l) => l.indexOf('甲') >= 0), false);
+  eq('删行后总行数 -1', out.length, SRC1.split('\n').length - 1);
+  eq('删行后退出编辑会话', documentListeners.length, 0);
+}
+{
+  const ONE = ['| a | b |', '| --- | --- |', '| 1 | 2 |'].join('\n');
+  const { api } = makeSandbox(ONE);
+  const table = buildFixture(ONE, api);
+  api.startEditTableCells(table);
+  eq('只剩一行数据行时 － 置灰', btnOf(structControls(table).rowops[0], 1).disabled, true);
+  eq('只剩一行时 ＋ 仍可用', btnOf(structControls(table).rowops[0], 0).disabled, undefined);
+  const one = ['| a |', '| --- |', '| 1 |'].join('\n');
+  const { api: api2 } = makeSandbox(one);
+  const t2 = buildFixture(one, api2);
+  api2.startEditTableCells(t2);
+  eq('只剩一列时列 － 置灰', btnOf(structControls(t2).colops[0], 1).disabled, true);
+}
+
+// 10.4 结构操作前先把「改了没保存」的格子同步进去，不能被冲掉
+{
+  const { api, rec } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  table.querySelectorAll('td[data-col]')[0].childNodes[0].nodeValue = '丙';
+  btnOf(structControls(table).colops[0], 0).dispatch('click', { preventDefault() {}, stopPropagation() {} });
+  const out = rec.applied[0].split('\n');
+  eq('结构操作不吞掉未保存的改动', out[4], '| 丙 |   | 1 | 备注一 |');
+}
+
+// 10.5 结构控件的 pointerdown 必须拦住（否则文档捕获阶段的「点表格外」会立刻保存）
+{
+  const { api, rec } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  let prevented = 0;
+  let stopped = 0;
+  btnOf(structControls(table).colops[0], 0).dispatch('pointerdown', {
+    preventDefault() { prevented++; }, stopPropagation() { stopped++; }
+  });
+  eq('控件 pointerdown 调了 preventDefault', prevented, 1);
+  eq('控件 pointerdown 调了 stopPropagation', stopped, 1);
+  eq('控件 pointerdown 不写源码', rec.applied.length, 0);
+}
+
+// 10.6 点表格内部（含新控件）不算「点表格外」—— 文档捕获阶段的兜底判据
+{
+  const { api, rec, documentListeners } = makeSandbox(SRC1);
+  const table = buildFixture(SRC1, api);
+  api.startEditTableCells(table);
+  fire(rec, documentListeners, 'pointerdown', { target: structControls(table).addrow.firstChild });
+  eq('点表格内部不保存', rec.applied.length, 0);
+  eq('点表格内部不退出编辑', documentListeners.length, 2);
+}
+
+// ------------------------------------------------------------------
+// 11) 空格子不再降级：完全没有文本节点的格子（渲染器输出 <td></td>）也能进编辑
+// ------------------------------------------------------------------
+{
+  const SRC_EMPTY = ['| a | b |', '| --- | --- |', '| 1 | 2 |'].join('\n');
+  const { api, rec, documentListeners } = makeSandbox(SRC_EMPTY);
+  const table = buildFixture(SRC_EMPTY, api);
+  const tds = table.querySelectorAll('td[data-col]');
+  tds[1].childNodes = [];                       // 渲染器对空格子就是「没有文本节点」
+  api.startEditTableCells(table);
+  eq('空格子也能进编辑（有监听 = 没降级）', documentListeners.length, 2);
+  eq('空格子被补上 contenteditable',
+    tds[1].getAttribute('contenteditable'), 'plaintext-only');
+  eq('空格子补了一个空 host', tds[1].childNodes.length, 1);
+  // 往里填字再点表格外，源码里那一格应变成新值
+  tds[1].childNodes[0].nodeValue = '9';
+  fire(rec, documentListeners, 'pointerdown', { target: makeEl('div', {}) });
+  const out = rec.applied.length ? rec.applied[0].split('\n') : [];
+  eq('空格子填入后能落盘', out[2], '| 1 | 9 |');
+}
+// 反向验证见 REVERSE 里的「拆掉空 host 兜底」变异：REVERSE=1 时本段必须变红。
 
 console.log('\n通过 ' + pass + ' 项');
 if (fails.length) {

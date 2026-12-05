@@ -631,10 +631,124 @@
     return { lead: m[1], value: m[2], tail: m[3] };
   }
 
+  // ---------- 表格结构增删（v1.1.36） ----------
+  // 加行 / 删行 / 加列 / 删列。一行源码的「结构」就是 cutRowSegments 切出的段序列，
+  // 所以这里一律按段重建，不新写第二套切分口径：
+  //   · 加列要同时改表头行、分隔行（对齐标记 `:---` / `---:` / `:---:`）与**所有**数据行 ——
+  //     渲染器的判据是「表头行与分隔行列数必须相等」，只改一边表格就散了；
+  //   · 删列同理；行首缩进、行尾空白、段两侧空格、`\|` 转义与行内代码逐字节保留；
+  //   · 加列时行尾补一个 `|`：`a | b` 这种省略行尾竖线的写法里，空的新列没有位置可放。
+  // 返回 { lines, headerLine, focus:{line,col} } 或 { error }（拒绝时的原因直接给用户看）。
+  function applyTableStructOp(lines, range, kind, idx) {
+    if (!lines || !range) return { error: '无法定位表格源码' };
+    const out = lines.slice();
+    const headerLine = range.start;
+    const sepLine = range.sep;
+    const lastLine = range.end;
+    const bodyCount = lastLine - sepLine;            // 数据行数（不含表头/分隔行）
+    const headSegs = cutRowSegments(out[headerLine]);
+    const cols = headSegs.length;
+
+    // 行首 `|` / 行尾 `|` 的有无（行首缩进与行尾空白原样保留）
+    function rowPipes(line) {
+      const n = line.length;
+      let i = 0;
+      while (i < n && (line[i] === ' ' || line[i] === '\t')) i++;
+      let j = n - 1;
+      while (j >= i && (line[j] === ' ' || line[j] === '\t')) j--;
+      return {
+        head: line.slice(0, i),
+        tailWS: j + 1 < n ? line.slice(j + 1) : '',
+        leadPipe: i < n && line[i] === '|',
+        tailPipe: j >= i && line[j] === '|' && line[j - 1] !== '\\'
+      };
+    }
+
+    // 用段文本数组重建一行；forceTail 为真时强制行尾带 `|`
+    function rebuild(line, texts, forceTail) {
+      const p = rowPipes(line);
+      const tailPipe = forceTail || p.tailPipe;
+      return p.head + (p.leadPipe ? '|' : '') + texts.join('|') + (tailPipe ? '|' : '') + p.tailWS;
+    }
+
+    // 逐行的段文本（补齐短行，脏行按 cols 对齐）
+    function textsOf(line) {
+      const texts = cutRowSegments(line).map(function (s) { return s.text; });
+      // 空格子的段文本 = 三个空格（'| a |   | b |'）：与 formatTableRow 生成的空格完全同形，
+      // 视觉上不会比相邻的格窄一截。
+      while (texts.length < cols) texts.push('   ');
+      return texts;
+    }
+
+    // 分隔行新增列的对齐标记：沿用相邻格的标记与两侧空格
+    function sepTextFor(line, at) {
+      const segs = cutRowSegments(line);
+      const ref = segs[Math.max(0, Math.min(at - 1, segs.length - 1))];
+      const pad = splitCellPad(ref ? ref.text : ' --- ');
+      const mark = /^:?-{3,}:?$/.test(pad.value) ? pad.value : '---';
+      return pad.lead + mark + (pad.tail || ' ');
+    }
+
+    if (kind === 'add-col') {
+      let at = (typeof idx === 'number' && idx >= 0) ? idx : cols;
+      if (at > cols) at = cols;
+      for (let ln = headerLine; ln <= lastLine; ln++) {
+        const texts = textsOf(out[ln]);
+        texts.splice(at, 0, ln === sepLine ? sepTextFor(out[ln], at) : '   ');
+        out[ln] = rebuild(out[ln], texts, true);
+      }
+      return { lines: out, headerLine: headerLine, focus: { line: headerLine, col: at } };
+    }
+
+    if (kind === 'del-col') {
+      // 只剩一列时没有「列」可删：删完这一列，表格连分隔行的语义都没了
+      if (cols <= 1) return { error: '表格至少要保留一列' };
+      if (typeof idx !== 'number' || idx < 0 || idx >= cols) return { error: '要删除的列不存在' };
+      for (let ln = headerLine; ln <= lastLine; ln++) {
+        const texts = textsOf(out[ln]);
+        texts.splice(idx, 1);
+        out[ln] = rebuild(out[ln], texts, false);
+      }
+      return {
+        lines: out,
+        headerLine: headerLine,
+        focus: { line: headerLine, col: Math.min(idx, cols - 2) }
+      };
+    }
+
+    if (kind === 'add-row') {
+      if (bodyCount <= 0) return { error: '无法定位表格的数据行' };
+      let at = (typeof idx === 'number' && idx >= 0) ? idx : bodyCount - 1;
+      if (at > bodyCount - 1) at = bodyCount - 1;
+      const refLine = out[sepLine + 1 + at];
+      const texts = [];
+      for (let c = 0; c < cols; c++) texts.push('   ');
+      const line = sepLine + 2 + at;                 // 插在该数据行之后
+      out.splice(line, 0, rebuild(refLine, texts, true));
+      return { lines: out, headerLine: headerLine, focus: { line: line, col: 0 } };
+    }
+
+    if (kind === 'del-row') {
+      // 只剩一行数据行时不给删：Markdown 表格必须有数据行，删完就不是表格了
+      if (bodyCount <= 1) return { error: '表格至少要保留一行数据行' };
+      if (typeof idx !== 'number' || idx < 0 || idx >= bodyCount) return { error: '要删除的行不存在' };
+      const line = sepLine + 1 + idx;
+      out.splice(line, 1);
+      return {
+        lines: out,
+        headerLine: headerLine,
+        focus: { line: Math.min(line, sepLine + bodyCount - 1), col: 0 }
+      };
+    }
+
+    return { error: '未知的表格操作：' + kind };
+  }
+
   // 建立一次「单元格就地编辑」会话。
   // 保存口径：只替换改过的格的**内容**，行内其余字符（首尾 `|` 的有无、每段两侧空格、
   // `\|` 转义、行内代码）逐字节不变 —— 只改数据行，分隔行永不参与。
-  function startEditTableCells(table) {
+  // focusSpec（可选，{ line, col }）：结构增删后重新进入编辑态时把焦点落到指定格。
+  function startEditTableCells(table, focusSpec) {
     if (!table || state.currentText == null) {
       toast('请先打开一个文档');
       return;
@@ -671,18 +785,18 @@
         return;
       }
       const pad = splitCellPad(seg.text);
-      // 空单元格（<td></td>）没有文本节点可编辑，本项范围外 -> 退回源码编辑
-      if (!pad.value.trim()) {
-        bail = true;
-        return;
-      }
+      // v1.1.36：空格子不再退回源码编辑 —— 加行/加列造出来的就是空格子，
+      // 必须先能进去接着填；它没有文本节点时下面会补一个空 host。
       list.push({ el: el, line: line, col: col, source: pad.value, lead: pad.lead, tail: pad.tail });
     });
     if (bail || !list.length) {
       startEditTableSource(table);
       return;
     }
-    const cols = Math.max.apply(null, list.map(function (c) { return c.col; })) + 1;
+    const cols = Math.max(
+      cutRowSegments(lines[range.start]).length,
+      Math.max.apply(null, list.map(function (c) { return c.col; })) + 1
+    );
 
     // ---- 进入编辑态：只换文本节点，**不** innerHTML = '' ----
     // 与 §6.20(b) 的 <li> 教训同型：格内 <strong>/<a>/<code> 的结构必须留着。
@@ -715,19 +829,120 @@
       c.el.setAttribute('spellcheck', 'false');
     });
     const editingCells = list.map(function (c) { return c.el; });
+    const focusCell = (function () {
+      if (!focusSpec) return list[0];
+      for (let k = 0; k < list.length; k++) {
+        if (list[k].line === focusSpec.line && list[k].col === focusSpec.col) return list[k];
+      }
+      return list[0];
+    })();
+
+    // ---- v1.1.36：结构增删控件（加行 / 删行、加列 / 删列）----
+    // 符号与交互沿用 v1.1.33 的「插入表格」面板（buildInsertTableEditor）：＋ / －，
+    // 危险动作用 is-danger、只剩一行/一列时置灰；行首列头各一个 ＋/－，底部再给整表加行/加列。
+    // 每次结构变化只走**一次** applySourceChange（撤销栈只有 20 步，DOM 单改也会在重渲染后消失），
+    // 随后重新进入本函数并把焦点落到新格子上。
+    const rowCount = range.end - range.sep;          // 数据行数（不含表头 / 分隔行）
+    const theadEl = table.tHead || table.querySelector('thead') || table;
+    const tbodyEl = (table.tBodies && table.tBodies[0]) || table.querySelector('tbody');
+
+    // 结构操作前先把「改了但还没保存」的格子同步进源码，否则这次改动会把它们一起冲掉
+    function syncedLines() {
+      const out = lines.slice();
+      const byLine = new Map();
+      list.forEach(function (c) {
+        const now = cellValue(c);
+        if (now === originals.get(c.el)) return;
+        if (!byLine.has(c.line)) byLine.set(c.line, []);
+        byLine.get(c.line).push({ c: c, value: now });
+      });
+      byLine.forEach(function (items, lineNo) {
+        items.sort(function (a, b) { return b.c.col - a.c.col; });   // 从右往左写，左边位移不影响下标
+        items.forEach(function (item) { writeCell(out, lineNo, item.c.col, item.value); });
+      });
+      return out;
+    }
+
+    function doStructOp(kind, index) {
+      if (!session) return;
+      const res = applyTableStructOp(syncedLines(), range, kind, index);
+      if (res.error) { toast(res.error); return; }   // 拒绝：留在编辑态，原因直接告诉用户
+      session = null;
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      applySourceChange(res.lines.join('\n'));
+      const nextTable = document.querySelector('table[data-source-line="' + res.headerLine + '"]');
+      if (nextTable) startEditTableCells(nextTable, res.focus);
+      else toast('已更新表格结构');
+    }
+
+    function structBtn(label, tip, kind, index, isDanger, isDisabled) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'table-edit-tool' + (isDanger ? ' is-danger' : '');
+      b.textContent = label;
+      b.title = tip;
+      if (isDisabled) b.disabled = true;
+      // document 上的 pointerdown 是捕获阶段：不拦就等于「点了表格外面」，会立刻保存并退出编辑
+      b.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        doStructOp(kind, index);
+      });
+      return b;
+    }
+
+    (function injectStructControls() {
+      const colbar = document.createElement('tr');
+      colbar.className = 'table-edit-colbar';
+      const corner = document.createElement('th');
+      corner.className = 'table-edit-corner';
+      corner.textContent = '#';
+      colbar.appendChild(corner);
+      for (let c = 0; c < cols; c++) {
+        const ops = document.createElement('th');
+        ops.className = 'table-edit-colops';
+        ops.appendChild(structBtn('＋', '在右侧插入一列', 'add-col', c + 1, false, false));
+        ops.appendChild(structBtn('－', '删除这一列', 'del-col', c, true, cols <= 1));
+        colbar.appendChild(ops);
+      }
+      theadEl.insertBefore(colbar, theadEl.firstChild);
+
+      const rows = Array.prototype.slice.call(tbodyEl ? tbodyEl.rows : []);
+      rows.forEach(function (tr, idx) {
+        const ops = document.createElement('td');
+        ops.className = 'table-edit-rowops';
+        ops.appendChild(structBtn('＋', '在下方插入一行', 'add-row', idx, false, false));
+        ops.appendChild(structBtn('－', '删除这一行', 'del-row', idx, true, rowCount <= 1));
+        tr.appendChild(ops);
+      });
+
+      const addRow = document.createElement('tr');
+      addRow.className = 'table-edit-addrow';
+      const cell = document.createElement('td');
+      cell.colSpan = cols + 1;
+      cell.appendChild(structBtn('＋ 加行', '在表格末尾追加一行', 'add-row', rowCount - 1, false, false));
+      cell.appendChild(structBtn('＋ 加列', '在表格末尾追加一列', 'add-col', cols, false, false));
+      addRow.appendChild(cell);
+      (tbodyEl || theadEl).appendChild(addRow);
+    })();
 
     const prevScroll = captureContentScroll();
     try {
       const r = document.createRange();
-      r.selectNodeContents(list[0].el);
+      r.selectNodeContents(focusCell.el);
       r.collapse(false);
       const sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(r);
     } catch (e) { /* 选区不可用不影响编辑 */ }
-    try { list[0].el.focus({ preventScroll: true }); } catch (e2) { try { list[0].el.focus(); } catch (e3) { /* 忽略 */ } }
+    try { focusCell.el.focus({ preventScroll: true }); } catch (e2) { try { focusCell.el.focus(); } catch (e3) { /* 忽略 */ } }
     restoreContentScroll(prevScroll);
-    toast('表格进入单元格编辑：Ctrl+Enter 或点表格外保存，Esc 取消');
+    if (!focusSpec) toast('表格进入单元格编辑：Ctrl+Enter 或点表格外保存，Esc 取消');
 
     // 单元格当前值：取 DOM 可见文字（用户可能删掉了 / 合并了文本节点）
     function cellValue(c) {
@@ -807,6 +1022,9 @@
 
     function onDocPointerDown(e) {
       const t = e.target;
+      // v1.1.36：表格内部（含 ＋ / － 结构按钮）一律不算「点了表格外」。
+      // 本监听挂在 document 的捕获阶段，控件自己的 pointerdown 也拦了一道，这里再兜底。
+      if (t && table.contains && table.contains(t)) return;
       for (let k = 0; k < editingCells.length; k++) {
         if (editingCells[k] === t || editingCells[k].contains(t)) return;
       }

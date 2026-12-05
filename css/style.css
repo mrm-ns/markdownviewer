@@ -1407,6 +1407,96 @@ body.sidebar-collapsed .sidebar-resizer {
 }
 
 
+/* ===== 表格单元格编辑：结构增删控件（v1.1.36）=====
+   控件注入到**真表格**里：表头上面一行（列操作）、每行右端一格（行操作）、表格底部一行（整表）。
+   这样点 ＋ / － 时人不离开表格，焦点也就不会跑掉（document 捕获阶段的 pointerdown 也不把它当「点表格外」）。
+   符号与置灰规则和上面的插入面板（.insert-table-tool）保持一套，只是换了位置。 */
+.markdown-body table td.is-cell-editing,
+.markdown-body table th.is-cell-editing {
+  /* 空单元格也得点得到：没有文字时至少留一个字符宽 */
+  min-width: 2em;
+}
+
+.table-edit-colbar > th {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  font-weight: 400;
+  vertical-align: middle;
+}
+
+.table-edit-corner {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+}
+
+.table-edit-colops,
+.table-edit-rowops {
+  /* 一格放 ＋ 和 －：竖排太占高，横排就够 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.table-edit-rowops {
+  width: 1%;
+  padding: 0 2px !important;
+}
+
+.table-edit-colbar,
+.table-edit-addrow {
+  background: transparent;
+}
+
+.table-edit-tool {
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  cursor: pointer;
+}
+.table-edit-tool:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.18);
+  color: var(--app-fg);
+}
+.table-edit-tool.is-danger:hover:not(:disabled) {
+  color: #d1242f;
+}
+.table-edit-tool:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* 底部「＋ 加行 / ＋ 加列」：宽一点的文字按钮，用不着 18px 的小方块 */
+.table-edit-addrow > td {
+  border: 0;
+  padding: 4px 0 0;
+  text-align: left;
+  background: transparent;
+}
+.table-edit-addrow .table-edit-tool {
+  width: auto;
+  height: 22px;
+  padding: 0 8px;
+  margin-right: 6px;
+  border-color: var(--toolbar-border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.table-edit-addrow .table-edit-tool:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--app-fg);
+}
+
+
 /* ===== 内容区 ===== */
 .content {
   flex: 1;
