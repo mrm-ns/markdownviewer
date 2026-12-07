@@ -55,6 +55,15 @@ function makeEl(tag, attrs, kids) {
       return res[0] || null;
     },
     querySelectorAll(sel) {
+      if (sel.trim() === '*') {
+        // 进编辑态时用 '*' 把所有格内元素临时隐藏，桩必须支持通配（否则「隐藏」成了空操作，
+        // 反向验证就压不到 v1.1.37 那个递归收集 host 的 bug）
+        const all = [];
+        (function walkAll(n) {
+          n.childNodes.forEach((c) => { if (c.nodeType === 1) { all.push(c); walkAll(c); } });
+        })(this);
+        return all;
+      }
       const parts = sel.split(',').map((s) => s.trim());
       const res = [];
       const self = this;
@@ -186,6 +195,10 @@ function makeSandbox(initialText) {
     body = body.split("ln === sepLine ? sepTextFor(out[ln], at) : '   '").join("'   '");
     // 故意：空格子（原始值为空）不再算「改过」—— 退化成 v1.1.31 的「空格式子存不进去」
     body = body.split("if (now !== originals.get(c.el)) changed.push").join("if (now && originals.get(c.el) && now !== originals.get(c.el)) changed.push");
+    // 故意：把 host 收集改回**递归**（v1.1.37 修掉的 bug）—— 带行内标记的格子会被判定成「改过」并清空
+    body = body.split('if (ch.nodeType === 3) out.push(ch);   // v1.1.37 REVERSE_MARK').join(
+      'if (ch.nodeType === 3) out.push(ch); else if (ch.nodeType === 1) { const sub = directTextNodes(ch); for (let q = 0; q < sub.length; q++) out.push(sub[q]); }'
+    );
   }
   const exports_ = FN_NAMES.map((n) => '__api.' + n + ' = ' + n + ';').join(String.fromCharCode(10));
   const script = 'var __api = {};' + String.fromCharCode(10) + body + String.fromCharCode(10) + exports_;
@@ -482,8 +495,12 @@ function structControls(table) {
   const addrow = tbody.childNodes.filter((n) => n.nodeType === 1 && n.className === 'table-edit-addrow')[0];
   return { colbar: colbar, colops: colops, rowops: rowops, addrow: addrow };
 }
+// 按钮现在包在内层 span.table-edit-ops 里：th/td 一旦 display:flex 就不再是 table-cell，
+// 控件格会退出表格布局（v1.1.37 修的排版 bug）。
 function btnOf(host, i) {
-  return host.childNodes.filter((n) => n.nodeType === 1 && String(n.tagName).toUpperCase() === 'BUTTON')[i];
+  const box = host.childNodes.filter((n) => n.nodeType === 1 && n.className === 'table-edit-ops')[0];
+  if (!box) return undefined;
+  return box.childNodes.filter((n) => n.nodeType === 1 && String(n.tagName).toUpperCase() === 'BUTTON')[i];
 }
 
 // 10.1 控件确实被注入到活表格里（不是重画一遍表格）
@@ -493,7 +510,9 @@ function btnOf(host, i) {
   api.startEditTableCells(table);
   const b = structControls(table);
   eq('列头控件数 = 列数', b.colops.length, 3);
-  eq('每列两个按钮', b.colops[0].childNodes.length, 2);
+  eq('每列两个按钮', btnOf(b.colops[0], 1) ? 2 : 0, 2);
+  eq('控件格只放一个内层 span（不许自己变 flex 容器）', b.colops[0].childNodes.length, 1);
+  eq('角格在最后一列（与行尾控件同列）', b.colbar.childNodes[b.colbar.childNodes.length - 1].className, 'table-edit-corner');
   eq('每行一个行控件', b.rowops.length, 2);
   check('底部有「加行 / 加列」行', !!b.addrow);
   eq('加行行横跨 cols+1', b.addrow.firstChild.colSpan, 4);
@@ -597,6 +616,32 @@ function btnOf(host, i) {
   eq('空格子填入后能落盘', out[2], '| 1 | 9 |');
 }
 // 反向验证见 REVERSE 里的「拆掉空 host 兜底」变异：REVERSE=1 时本段必须变红。
+// 12) 「点编辑什么都不改，带行内标记的那一列被清空」回归（v1.1.37）
+// 根因：进入编辑态时曾**递归**收集格内文本节点，把 <strong>/<a>/<code> 内部那个节点当 host，
+// 而那些元素随即被 display:none 隐藏 → host 不可见、cellValue 跳过隐藏元素读出 ''，
+// 判定成「改过了」，保存就把这一格写成空值。现在只收直属层级的文本节点。
+{
+  // 源码里首格是 **粗体**，渲染结果是 <strong>粗体</strong>（没有直属文本节点）
+  const SRC_MARK = ['| **粗体** | 例子 |', '| --- | --- |', '| 甲 | 1 |'].join(String.fromCharCode(10));
+  const { api, rec, documentListeners } = makeSandbox(SRC_MARK);
+  const table = buildFixture(SRC_MARK, api);
+  // 首格是「带行内标记的渲染结果」：<strong>粗体</strong>，没有直属文本节点
+  const firstCell = table.querySelectorAll('th[data-col]')[0];   // 表头首格 = 源码里的 **粗体**
+  const strong = makeEl('strong', {});
+  strong.appendChild(makeText('粗体'));
+  firstCell.childNodes = [strong];
+  strong.parentNode = firstCell;
+  const firstTd = firstCell;
+  api.startEditTableCells(table);
+  eq('带行内元素的格仍是可编辑的', firstTd.getAttribute('contenteditable'), 'plaintext-only');
+  eq('host 是新建的直属文本节点（不是 <strong> 里那个）', firstTd.childNodes[0].nodeType, 3);
+  eq('host 内容 = 源码形态（含 ** 标记）', firstTd.childNodes[0].nodeValue, '**粗体**');
+  eq('<strong> 被隐藏但结构保留', strong.style.display, 'none');
+  // 什么都不改，直接点表格外保存：源码必须零变化
+  fire(rec, documentListeners, 'pointerdown', { target: makeEl('div', {}) });
+  eq('不改就保存：不写源码', rec.applied.length, 0);
+  eq('不改就保存：首列没被清空', firstTd.childNodes[0].nodeValue, '**粗体**');
+}
 
 console.log('\n通过 ' + pass + ' 项');
 if (fails.length) {

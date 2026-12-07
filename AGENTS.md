@@ -660,6 +660,22 @@ Esc 是多层共用的键：弹层打开时其它 document 级 Esc 处理器必�
 textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软换行**，含无空格的 URL/base64）；
 改回 `pre` 会让长行只能横向滚动 —— 软换行只影响显示，`value` 与 Tab 缩进仍按源码的行/字符处理。
 
+### 6.25 表格单元格编辑：控件格不能是 flex 容器；host 只收直属文本节点（v1.1.36 / v1.1.37）
+
+`startEditTableCells()`（`src/31-core-block.js`）里的两个坑，都对应真实回归：
+
+1. **`th`/`td` 一旦 `display: flex` 就退出表格布局**，控件格里两个按钮会竖着堆起来、整行错位。
+   flex 只能加在**内层 `span.table-edit-ops`** 上；控件格自身保持 `table-cell`。
+   同一处：行尾 ＋/－ 在表格最右一列，所以列头的 `#` 角格必须**追加在列头末尾**（放最左会整体错开一列）。
+2. **进入编辑态时找 host，只能收「直属层级」的文本节点**。曾经递归收集，会把 `<strong>`/`<a>`/`<code>`
+   内部那个节点当 host，而这些元素紧接着被 `display: none` 隐藏 → host 不可见、`cellValue()` 跳过隐藏元素
+   读出空串 → 判定成「改过了」→ 保存把该格写成空值（表现为「点编辑什么都不改，带行内标记的那一列被清空」）。
+   没有直属文本节点时**新建**一个空 host 就好，不要往元素里找。
+
+自测口径：`tools/test_table_cells.js`（真实执行，`REVERSE=1` 反向验证）+ `tests/table_editor_selfcheck.js`
+（静态约束：flex 只能在 `.table-edit-ops`、角格位置、不存在递归 `walk(ch)`）。结构操作仍只走**一次**
+`applySourceChange()`，源码写回仍用 `cutRowSegments` / `splitCellPad` 逐字节保留未改动部分。
+
 ## 7. 如何测试
 
 ```bash

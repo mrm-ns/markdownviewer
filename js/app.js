@@ -4930,15 +4930,21 @@
     // 做法：把格内既有元素全部临时隐藏、只留一个文本节点承载「源码形态」，
     // 保存时读可见文字，退出时整体重渲染还原（结构不丢，因为源码没被改坏）。
     const originals = new Map();   // el -> 源码形态原文
+    // 只收**直属层级**的文本节点。曾经递归收集，会把 <strong>/<a>/<code> 内部的
+    // 文本节点当 host —— 而那些元素紧接着就被 display:none 隐藏，于是 host 不可见、
+    // cellValue 又跳过隐藏元素读出空串，判定成「改过了」，保存即把该格写成空值
+    // （表现为「点编辑什么都不改，带行内标记的那一列被清空」）。
+    function directTextNodes(el) {
+      const out = [];
+      for (let k = 0; k < el.childNodes.length; k++) {
+        const ch = el.childNodes[k];
+        if (ch.nodeType === 3) out.push(ch);   // v1.1.37 REVERSE_MARK
+      }
+      return out;
+    }
+
     list.forEach(function (c) {
-      const textNodes = [];
-      (function walk(node) {
-        for (let k = 0; k < node.childNodes.length; k++) {
-          const ch = node.childNodes[k];
-          if (ch.nodeType === 3) textNodes.push(ch);
-          else if (ch.nodeType === 1 && String(ch.tagName).toUpperCase() !== 'BR') walk(ch);
-        }
-      })(c.el);
+      const textNodes = directTextNodes(c.el);
       Array.prototype.slice.call(c.el.querySelectorAll('*')).forEach(function (inner) {
         if (String(inner.tagName).toUpperCase() !== 'BR') inner.style.display = 'none';
       });
@@ -5023,28 +5029,42 @@
       return b;
     }
 
+    // 控件容器**必须是内层 span**：th/td 一旦 display:flex 就不再是 table-cell，
+    // 会整体退出表格布局（表现为控件格里竖着堆成一列、整行散开）。
+    function structOps(buttons) {
+      const box = document.createElement('span');
+      box.className = 'table-edit-ops';
+      buttons.forEach(function (b) { box.appendChild(b); });
+      return box;
+    }
+
     (function injectStructControls() {
       const colbar = document.createElement('tr');
       colbar.className = 'table-edit-colbar';
+      for (let c = 0; c < cols; c++) {
+        const ops = document.createElement('th');
+        ops.className = 'table-edit-colops';
+        ops.appendChild(structOps([
+          structBtn('＋', '在右侧插入一列', 'add-col', c + 1, false, false),
+          structBtn('－', '删除这一列', 'del-col', c, true, cols <= 1)
+        ]));
+        colbar.appendChild(ops);
+      }
+      // 行尾 ＋/－ 落在表格**最右**一列，所以列头的角格也必须放最右，两边才对得上列
       const corner = document.createElement('th');
       corner.className = 'table-edit-corner';
       corner.textContent = '#';
       colbar.appendChild(corner);
-      for (let c = 0; c < cols; c++) {
-        const ops = document.createElement('th');
-        ops.className = 'table-edit-colops';
-        ops.appendChild(structBtn('＋', '在右侧插入一列', 'add-col', c + 1, false, false));
-        ops.appendChild(structBtn('－', '删除这一列', 'del-col', c, true, cols <= 1));
-        colbar.appendChild(ops);
-      }
       theadEl.insertBefore(colbar, theadEl.firstChild);
 
       const rows = Array.prototype.slice.call(tbodyEl ? tbodyEl.rows : []);
       rows.forEach(function (tr, idx) {
         const ops = document.createElement('td');
         ops.className = 'table-edit-rowops';
-        ops.appendChild(structBtn('＋', '在下方插入一行', 'add-row', idx, false, false));
-        ops.appendChild(structBtn('－', '删除这一行', 'del-row', idx, true, rowCount <= 1));
+        ops.appendChild(structOps([
+          structBtn('＋', '在下方插入一行', 'add-row', idx, false, false),
+          structBtn('－', '删除这一行', 'del-row', idx, true, rowCount <= 1)
+        ]));
         tr.appendChild(ops);
       });
 
@@ -10594,7 +10614,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.36)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.37)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

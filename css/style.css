@@ -1428,22 +1428,28 @@ body.sidebar-collapsed .sidebar-resizer {
 .table-edit-corner {
   color: var(--muted);
   font-size: 11px;
-  text-align: right;
+  text-align: center;
+  white-space: nowrap;
 }
 
+/* ⚠ 控件格本身必须是 table-cell：给 th/td 加 display:flex 会让它退出表格布局，
+   表现为控件竖着堆成一列、整行错位。flex 只能加在**内层 span** 上。 */
 .table-edit-colops,
 .table-edit-rowops {
-  /* 一格放 ＋ 和 －：竖排太占高，横排就够 */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
+  padding: 0 2px !important;
+  text-align: center;
   white-space: nowrap;
 }
 
 .table-edit-rowops {
   width: 1%;
-  padding: 0 2px !important;
+}
+
+.table-edit-ops {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
 }
 
 .table-edit-colbar,

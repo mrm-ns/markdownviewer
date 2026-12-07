@@ -361,5 +361,20 @@ ok(/\.table-edit-tool:disabled \{[^}]*opacity/.test(cssSrc), '置灰按钮有视
 ok(/\.markdown-body table td\.is-cell-editing[^{]*\{[^}]*min-width/.test(cssSrc),
   '编辑态空格子有最小宽度（空格子仍可点进去）');
 
+// v1.1.37 修复：排版（控件格不能自己变 flex 容器）+ 「不改就保存把首列清空」的根因
+ok(!/style\.display\s*=\s*'\s*(?:flex|grid)'/.test(cellsSrc) && !/style\.flexDirection/.test(cellsSrc),
+  '不给 th/td 控件格写内联 flex（否则退出表格布局、整行错位）');
+ok(/structOps\(\[/.test(cellsSrc), '行尾与列头控件都经 structOps() 包装');
+// 角格必须追加在最后：行尾 ＋/－ 在表格最右，列头角格放最左会整体错一列
+ok(/corner\.textContent = '#';\s*colbar\.appendChild\(corner\)/.test(cellsSrc),
+  '角格追加在列头末尾（与行尾控件同列）');
+ok(/function directTextNodes\(el\)/.test(cellsSrc), '有直属文本节点收集函数');
+ok(!/else if \(ch\.nodeType === 1 && String\(ch\.tagName\)\.toUpperCase\(\) !== 'BR'\) walk\(ch\)/.test(cellsSrc),
+  '不再递归收集格内文本节点（否则 <strong> 里的节点被当 host，保存即清空该格）');
+// CSS 侧的对应约束
+ok(/\.table-edit-ops \{[^}]*display: flex/.test(cssSrc), 'flex 只加在内层 .table-edit-ops 上');
+ok(!/\.table-edit-colops[^{]*\{[^}]*display: flex/.test(cssSrc), '.table-edit-colops 不是 flex 容器');
+ok(!/\.table-edit-rowops[^{]*\{[^}]*display: flex/.test(cssSrc), '.table-edit-rowops 不是 flex 容器');
+
 console.log('\n' + (failures === 0 ? '  ✓ 共 ' + checks + ' 项断言，失败 0 项' : '  ✗ 共 ' + checks + ' 项断言，失败 ' + failures + ' 项'));
 process.exit(failures === 0 ? 0 : 1);
