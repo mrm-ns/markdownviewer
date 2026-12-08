@@ -423,6 +423,17 @@ function cmdCheckAll() {
     //     基线里这 7 行一行都对不上。
     //   · 新增的顶层 applyTableStructOp 是纯新增函数，不进本清单（基线里没有它）。
     'startEditTableCells',
+    // v1.1.38 文档列表右键菜单 + 重命名真改磁盘：
+    //   · renameFile 整段重写 —— 旧实现只有一个 fileHandle.move() 分支（该 API 只为 OPFS 实现，
+    //     普通目录句柄恒无此方法 → 磁盘一字未动），现在改成「读旧字节 → 建新 → 写 → close → 删旧名」，
+    //     并且把权限、失败回退、阅读现场迁移都补上，基线里那 20 多行一行都对不上；
+    //   · bindSidebarMenuEvents 里的菜单逻辑整段重写 —— 写死窗口常数的 cssText 摆放换成
+    //     clampMenuIntoViewport，window.prompt 换成页面内弹层，re新增「复制文件路径」，
+    //     条目改由 buildFileMenuHtml 生成（index.html 里的两个按钮随之删掉）。
+    // 新增的顶层函数（clampMenuIntoViewport / validateRenameName / buildFileMenuHtml /
+    // showRenameDialog / isRenameOpen / renameEntryOnDisk / migrateReadingStatePath）
+    // 都是纯新增，基线里没有它们，不需要登记。
+    ['renameFile', 'bindSidebarMenuEvents'],
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

@@ -2174,42 +2174,133 @@
     return handle;
   }
 
+  // 把 oldName 改名成 newName 真写到磁盘上（v1.1.38）。
+  //
+  // 为什么不用 fileHandle.move()：FileSystemFileHandle.move() 在 Chromium 里**只为 OPFS 实现**，
+  // 用户通过 showDirectoryPicker / <input webkitdirectory> 选出来的普通目录句柄上
+  // `typeof fileHandle.move !== 'function'` —— 于是历史实现恒为 false、磁盘一字未动，
+  // 用户看到的是「提示已重命名（仅当前列表），刷新又变回去」。
+  // File System Access API 没有 rename，只能「读旧字节 → 建新文件 → 写 → close → 删旧名」模拟。
+  //
+  // 顺序不能换：**删旧必须放最后**。删早了等于把原文件弄丢（写入中途失败就是文件消失 + 半成品）。
+  // 返回值 { ok, reason }：reason 给上层决定「是能力不足（只能改列表名）还是真失败（整单放弃）」。
+  async function renameEntryOnDisk(rootHandle, dir, oldName, newName) {
+    if (!rootHandle) return { ok: false, reason: 'no-handle' };
+    let parentHandle;
+    try {
+      parentHandle = await getDirectoryHandleByPath(rootHandle, dir);
+    } catch (e) {
+      return { ok: false, reason: 'no-dir' };
+    }
+    // 写权限先问再做：不要「写了一半才发现没权限」，那时磁盘上已经躺着半成品。
+    try {
+      if (typeof parentHandle.queryPermission === 'function') {
+        let perm = await parentHandle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted' && typeof parentHandle.requestPermission === 'function') {
+          perm = await parentHandle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm !== 'granted') return { ok: false, reason: 'no-permission' };
+      }
+    } catch (e) {
+      return { ok: false, reason: 'no-permission' };
+    }
+
+    let created = false;
+    try {
+      const srcHandle = await parentHandle.getFileHandle(oldName);
+      const srcFile = await srcHandle.getFile();
+      // **按二进制读**（arrayBuffer），不要 text()：重命名不该改字节。
+      // 走 text() 再按 UTF-8 写回会把 GBK / 带 BOM / 二进制内容改坏 —— 重命名不该有这种副作用。
+      const data = await srcFile.arrayBuffer();
+      const dstHandle = await parentHandle.getFileHandle(newName, { create: true });
+      created = true;
+      const writable = await dstHandle.createWritable();
+      await writable.write(data);
+      await writable.close();
+      await parentHandle.removeEntry(oldName);   // 新文件确实写完之后才删旧名
+      return { ok: true, reason: '' };
+    } catch (e) {
+      // 半成品必须清掉：否则磁盘上留一个同名空文件，用户再改一次就撞「同名已存在」
+      if (created) {
+        try { await parentHandle.removeEntry(newName); } catch (e2) { /* 清理失败不影响主判断 */ }
+      }
+      return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  // 改名后把「阅读现场」里的旧路径搬到新路径（§6.23：lastPath + scrollByPath 的键）。
+  // 不迁的话：从 A 改成 B 之后回到 A 找不到（启动时还会白查一次），B 也没有滚动位置。
+  function migrateReadingStatePath(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    const rs = state.readingState || (state.readingState = { lastPath: null, scrollByPath: {} });
+    if (!rs.scrollByPath || typeof rs.scrollByPath !== 'object') rs.scrollByPath = {};
+    if (rs.lastPath === oldPath) rs.lastPath = newPath;
+    if (Object.prototype.hasOwnProperty.call(rs.scrollByPath, oldPath)) {
+      const top = rs.scrollByPath[oldPath];
+      delete rs.scrollByPath[oldPath];
+      // 重新插到末尾：对象 key 顺序就是「最近读过」的顺序，改名后的这篇仍是最新
+      rs.scrollByPath[newPath] = top;
+    }
+    // 全文搜索的文本缓存也按路径索引，顺手搬走，省一次重读
+    if (state.searchTextCache && Object.prototype.hasOwnProperty.call(state.searchTextCache, oldPath)) {
+      state.searchTextCache[newPath] = state.searchTextCache[oldPath];
+      delete state.searchTextCache[oldPath];
+    }
+    saveReadingState();
+  }
+
+  // 重命名：**真改磁盘**（v1.1.38）。历史上这里只有 fileHandle.move()（OPFS 专用），
+  // 所以普通目录下永远只改 state.files、磁盘一字未动（刷新 / ⟳ 重载目录后又变回原名）。
+  // 现在走 renameEntryOnDisk（读旧字节 → 建新 → 写 → close → 删旧名）。
   async function renameFile(path, newName) {
     const item = state.files.find(function (f) { return f.path === path; });
     if (!item) return false;
-    const cleanName = String(newName || '').trim();
-    if (!cleanName || cleanName === item.name) return false;
-    if (cleanName.indexOf('/') >= 0 || cleanName.indexOf('\\') >= 0) {
-      toast('文件名不能包含路径分隔符');
+    // 校验只有一处（validateRenameName，纯函数）：弹层里的「输入即校验」与真正保存共用同一套规则，
+    // 不会出现「弹层里能点确认、保存时才发现非法」。
+    const checked = validateRenameName(newName, item, state.files);
+    if (!checked.ok) {
+      toast(checked.error);
       return false;
     }
+    const cleanName = checked.name;
     const oldPath = item.path;
     const dir = oldPath.indexOf('/') >= 0 ? oldPath.replace(/[^/]*$/, '') : '';
     const newPath = dir + cleanName;
-    if (state.files.some(function (f) { return f.path === newPath && f !== item; })) {
-      toast('同名文件已存在');
-      return false;
-    }
 
+    // ---- 1) 磁盘改名 ----
     let renamedOnDisk = false;
+    let diskNote = '';
     if (state.dirReadOnly) {
-      toast('当前目录为只读模式，无法在磁盘上重命名');
-    } else if (state.dirHandle) {
-      try {
-        const parentHandle = await getDirectoryHandleByPath(state.dirHandle, dir);
-        const fileHandle = await parentHandle.getFileHandle(item.name);
-        if (fileHandle && typeof fileHandle.move === 'function') {
-          await fileHandle.move(cleanName);
-          renamedOnDisk = true;
-        }
-      } catch (e) {
-        console.warn('磁盘重命名失败，改为仅修改列表', e);
+      // 快照模式（<input webkitdirectory>）没有任何可写句柄：这是浏览器能力边界，
+      // 但必须**如实告知**（§6.11 / §6.14 口径），不能让人以为磁盘也改了。
+      diskNote = '快照模式只能改列表名，磁盘文件名不变';
+    } else if (!state.dirHandle) {
+      diskNote = '没有目录句柄，只能改列表名，磁盘文件名不变';
+    } else {
+      const res = await renameEntryOnDisk(state.dirHandle, dir, item.name, cleanName);
+      if (res.ok) {
+        renamedOnDisk = true;
+      } else if (res.reason === 'no-permission') {
+        diskNote = '没有写入权限，只能改列表名，磁盘文件名不变';
+      } else if (res.reason === 'no-handle' || res.reason === 'no-dir') {
+        diskNote = '找不到所在目录的句柄，只能改列表名，磁盘文件名不变';
+      } else {
+        // 真的写失败了（读旧 / 建新 / 写 / 删旧任一步抛错）：磁盘上不能留半成品，
+        // 列表也**不许半改** —— 原名与列表名都保持原样。
+        toast('重命名失败：' + String(res.reason || '').replace(/^error:\s*/, ''));
+        return false;
       }
     }
 
+    // ---- 2) 列表 / 阅读现场 / 快照缓存一起搬 ----
+    const wasCurrent = state.currentPath === oldPath;
     item.name = cleanName;
     item.path = newPath;
-    if (state.currentPath === oldPath) {
+
+    // 阅读现场跟着迁移：否则从 A 改成 B 之后，回到 A 找不到、B 的滚动位置也丢了
+    migrateReadingStatePath(oldPath, newPath);
+
+    if (wasCurrent) {
       state.currentPath = newPath;
       document.title = cleanName + ' - Markdown Viewer';
     }
@@ -2229,7 +2320,17 @@
       return a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' });
     });
     renderTree();
-    toast(renamedOnDisk ? '已重命名（磁盘+列表）' : '已重命名（仅当前列表）');
+
+    // 被改名的是当前打开的文档：按**新路径**重绑句柄并重渲染（keepScroll 保住阅读位置）。
+    // 磁盘没改名（仅列表）时 getFreshFile 会因新名字取不到文件而回落 item.file（内容仍是它），
+    // 所以这里两条分支都可以安全地走 openFile。
+    if (wasCurrent) {
+      await openFile(item, true);
+    }
+
+    toast(renamedOnDisk
+      ? '已重命名（磁盘 + 列表）'
+      : '已重命名（仅列表名：' + diskNote + '）');
     return true;
   }
 
@@ -6841,6 +6942,254 @@
     }
   }
 
+  // ============================================================
+  // 文档列表右键菜单 / 重命名（v1.1.38）
+  // 这一组都在 IIFE 顶层：菜单摆放被正文菜单与文档列表菜单**共用**，
+  // HTML 生成 / 重命名校验 / 弹层则被 bindSidebarMenuEvents 与 renameFile 两处调用 ——
+  // 留在某个 bindXxxEvents() 内部就是 §6.13 那类「有声明但对调用方不可见」的隐患。
+  // ============================================================
+
+  // 把菜单完整约束在视口内。
+  //
+  // 为什么必须按「实测高度」而不是写死常数：
+  //   菜单高度随内容变化（是否代码块→多一项「更改类型」、是否可缩进、是否有删除项），
+  //   最多约 200px。以前写死 `window.innerHeight - 120` 是按早期 3 项菜单估的，
+  //   后来加了「缩进」二级菜单和「删除」项，菜单变高，
+  //   **在文档靠下的位置右键时，底部的「删除」就会被窗口下沿裁掉**（用户报告的 bug）。
+  //   所以这里改为：菜单插入 DOM 后量真实高度，再决定上/下摆放。
+  //
+  // 摆放规则（与系统右键菜单一致）：
+  //   1. 默认在光标下方展开（top = y）；
+  //   2. 下方放不下就整体上移，让菜单底边贴住视口底部；
+  //   3. 上移后若顶边越过视口（菜单比视口还高），则夹到 0，保证至少能看到顶部；
+  //   4. 横向同理：右边放不下就左移，左移到 0 为止。
+  function clampMenuIntoViewport(menu, x, y) {
+    if (!menu) return;
+    const rect = menu.getBoundingClientRect();
+    const margin = 8;                       // 与视口边缘留一点缝，避免贴死
+    const h = rect.height || 0;
+    const w = rect.width || 0;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // 纵向：优先在光标下方；放不下就上移贴底；菜单过高时夹到顶部
+    let top = y;
+    if (h && y + h + margin > vh) top = vh - h - margin;
+    if (top < margin) top = margin;
+
+    // 横向：优先在光标右侧；放不下就左移；仍放不下就贴左边
+    let left = x;
+    if (w && x + w + margin > vw) left = x - w;   // 翻到光标左侧（与系统右键菜单一致）
+    if (left + w + margin > vw) left = vw - w - margin;
+    if (left < margin) left = margin;
+
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  // 重命名名字校验（纯函数：只依赖入参，可在 Node 里直接断言，不用开浏览器）。
+  // 返回 { ok, name, newPath, error }：name 是**夹掉首尾空白后**的成品名，
+  // 上层必须用它写回（" a.md" 与 "a.md" 在磁盘上是两个文件，不能让用户无意中造出来）。
+  //
+  // 为什么必须在弹层里「输入即校验」：失败只在 toast 里说一句，用户得反复试；
+  // 而磁盘层面对非法名只会抛一个看不懂的 DOMException。
+  function validateRenameName(rawName, item, files) {
+    const raw = String(rawName == null ? '' : rawName);
+    const name = raw.replace(/^\s+|\s+$/g, '');
+    if (!name) return { ok: false, name: '', newPath: '', error: '文件名不能为空' };
+    // 反斜杠用 fromCharCode 表示：存盘时写成字面量极易被工具链吃掉一层转义
+    if (name.indexOf('/') >= 0 || name.indexOf(String.fromCharCode(92)) >= 0) {
+      return { ok: false, name: '', newPath: '', error: '文件名不能包含路径分隔符（斜杠或反斜杠）' };
+    }
+    if (/^\.+$/.test(name)) {
+      return { ok: false, name: '', newPath: '', error: '不能使用「.」或「..」作为文件名' };
+    }
+    // 以下是 Chromium / Windows 都会直接拒绝的字符（Windows 还拒绝结尾的点与空格）
+    if (/[<>:"|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name)) {
+      return { ok: false, name: '', newPath: '', error: '文件名不能包含 < > : " | ? * 等字符，也不能以点或空格结尾' };
+    }
+    const oldName = item && item.name ? item.name : '';
+    if (name === oldName) {
+      return { ok: false, name: '', newPath: '', error: '文件名没有变化' };
+    }
+    const oldPath = item && item.path ? item.path : oldName;
+    const dir = oldPath.indexOf('/') >= 0 ? oldPath.replace(/[^/]*$/, '') : '';
+    const newPath = dir + name;
+    const list = Array.isArray(files) ? files : [];
+    const clash = list.some(function (f) { return f && f !== item && f.path === newPath; });
+    if (clash) return { ok: false, name: '', newPath: '', error: '同目录下已有同名文件' };
+    return { ok: true, name: name, newPath: newPath, error: '' };
+  }
+
+  // 文档列表右键菜单的 HTML（纯函数，便于脱离浏览器验证结构）。
+  //
+  // 每件事一个**独立布尔**（§6.10 的教训）：关掉「复制文件路径」不许连带把「重命名」也关掉。
+  //   opts.canCopyPath       复制该文件的工作区相对路径（拿不到 path 时传 false，不渲染而不是渲染后点不动）
+  //   opts.canRename         重命名
+  //   opts.canRemoveFromList 从列表移除
+  // 顺序：复制 / 重命名 → 分隔线 → 从列表移除 —— 危险项固定放最末并隔开，与正文右键菜单一致。
+  function buildFileMenuHtml(opts) {
+    const o = opts || {};
+    const copyHtml = o.canCopyPath
+      ? '<button id="ctx-copy-path" class="context-menu-item">📋 复制文件路径</button>'
+      : '';
+    const renameHtml = o.canRename
+      ? '<button id="ctx-rename" class="context-menu-item">✏️ 重命名</button>'
+      : '';
+    const removeHtml = o.canRemoveFromList
+      ? '<button id="ctx-remove" class="context-menu-item ctx-danger">🗑️ 从列表移除</button>'
+      : '';
+    const topHtml = copyHtml + renameHtml;
+    return {
+      html: topHtml +
+        (topHtml && removeHtml ? '<div class="context-menu-sep"></div>' : '') +
+        removeHtml,
+      hasAny: !!(topHtml || removeHtml)
+    };
+  }
+
+  // 重命名弹层（替代 window.prompt）。结构与 showCodeLangPicker 一致：
+  // mask + panel + header/body/footer，role="dialog" / aria-modal，输入框预填并全选。
+  // 取消语义是 callback(null) 之外什么都不做 —— 和原生 prompt 的「取消」一致。
+  // Esc 在 document 捕获阶段收口并 stopPropagation：一次 Esc 只关最上面这一层
+  // （抽屉 / 灯箱 / 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。
+  let renameDialogOpen = false;
+
+  // 注意保持「多行写法」：tools/scope_check.js 靠「缩进相同的单独一行 }」闭合函数区间，
+  // 写成单行 `function foo() { … }` 会让它的区间一直吞到下一个 `  }`，
+  // 把后面几个顶层函数误判成「嵌套在它内部」。
+  function isRenameOpen() {
+    return renameDialogOpen;
+  }
+
+  function showRenameDialog(item, onConfirm) {
+    if (!item) return null;
+    if (renameDialogOpen) return null;   // 同时只允许一层，避免两个弹层叠在一起抢 Esc
+
+    const mask = document.createElement('div');
+    mask.className = 'rename-mask';
+
+    const panel = document.createElement('div');
+    panel.className = 'rename-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', '重命名文件');
+
+    const header = document.createElement('div');
+    header.className = 'rename-header';
+    const title = document.createElement('h2');
+    title.className = 'rename-title';
+    title.textContent = '重命名文件';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'rename-close';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.textContent = '✕';
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'rename-body';
+    const label = document.createElement('label');
+    label.className = 'rename-label';
+    label.setAttribute('for', 'rename-input');
+    label.textContent = '新文件名';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'rename-input';
+    input.className = 'rename-input';
+    input.value = item.name || '';
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    body.appendChild(label);
+    body.appendChild(input);
+
+    const footer = document.createElement('div');
+    footer.className = 'rename-footer';
+    // 提示行同时承担「校验错误」与「这次会改什么」：错误时是红字原因，
+    // 合法时说明「会同时改磁盘名」还是「只改列表名」—— 后者是能力边界，必须提前讲清。
+    const hint = document.createElement('div');
+    hint.className = 'rename-hint';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn';
+    cancelBtn.textContent = '取消';
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'btn btn-primary rename-ok';
+    okBtn.textContent = '重命名';
+    footer.appendChild(hint);
+    footer.appendChild(cancelBtn);
+    footer.appendChild(okBtn);
+
+    panel.appendChild(header);
+    panel.appendChild(body);
+    panel.appendChild(footer);
+    mask.appendChild(panel);
+
+    renameDialogOpen = true;
+
+    let done = false;
+    function close(value) {
+      if (done) return;
+      done = true;
+      renameDialogOpen = false;
+      document.removeEventListener('keydown', onDocKey, true);
+      if (mask.parentNode) mask.parentNode.removeChild(mask);
+      if (value && typeof onConfirm === 'function') onConfirm(value);
+    }
+
+    function sync() {
+      const res = validateRenameName(input.value, item, state.files);
+      okBtn.disabled = !res.ok;
+      if (res.ok) {
+        hint.textContent = state.dirReadOnly
+          ? '快照模式：只会改列表名，磁盘文件名不变'
+          : '将同时修改磁盘上的文件名（内容逐字节不变）';
+      } else {
+        hint.textContent = res.error;
+      }
+      hint.classList.toggle('is-error', !res.ok);
+      return res;
+    }
+
+    function submit() {
+      const res = sync();
+      if (!res.ok) return;
+      close(res.name);
+    }
+
+    // Esc 兜底挂在 document 捕获阶段：焦点落在输入框 / 按钮上都关得掉，
+    // 并阻止抽屉、灯箱、正文菜单那些 document 冒泡处理器连带响应。
+    function onDocKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(null);
+      }
+    }
+
+    input.addEventListener('input', sync);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    });
+    okBtn.addEventListener('click', submit);
+    cancelBtn.addEventListener('click', function () { close(null); });
+    closeBtn.addEventListener('click', function () { close(null); });
+    mask.addEventListener('click', function (e) { if (e.target === mask) close(null); });
+    document.addEventListener('keydown', onDocKey, true);
+
+    document.body.appendChild(mask);
+    sync();   // 初始态：名字没改 → 确认按钮置灰并说明原因
+    try {
+      input.focus({ preventScroll: true });
+    } catch (e) {
+      input.focus();
+    }
+    if (typeof input.select === 'function') input.select();
+    return mask;
+  }
+
   // ---------- 文件夹拖拽 ----------
   function readEntry(entry) {
     return new Promise(function (resolve) {
@@ -9481,34 +9830,44 @@
 
 
 
-      // 文档列表右键菜单
+      // 文档列表右键菜单（v1.1.38）：复制文件路径 / 重命名 / 从列表移除
       var contextTargetPath = null;
 
-      // 确保菜单挂在 body 上且初始隐藏
+      // 菜单节点挂在 body 上（index.html 里只有空壳）：条目按目标动态生成，
+      // 所以「有没有某一项」由 buildFileMenuHtml 的**独立布尔**决定，不复用语义不同的参数（§6.10）。
       var ctxMenu = document.getElementById('context-menu');
       if (ctxMenu && ctxMenu.parentNode !== document.body) {
         document.body.appendChild(ctxMenu);
       }
-      if (ctxMenu) ctxMenu.style.display = 'none';
-        if (ctxMenu) ctxMenu.hidden = true;
-
-
-      function showCtxMenu(x, y) {
-        if (!ctxMenu) return;
-          ctxMenu.hidden = false;
-
-        ctxMenu.style.cssText = 'display:block;position:fixed;z-index:99999;' +
-          'left:' + Math.min(x, window.innerWidth - 180) + 'px;' +
-          'top:' + Math.min(y, window.innerHeight - 100) + 'px;' +
-          'min-width:160px;padding:4px;background:var(--drawer-bg);' +
-          'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
-      }
 
       function hideCtxMenu() {
-        if (ctxMenu) ctxMenu.style.display = 'none';
-          ctxMenu.hidden = true;
-
+        if (!ctxMenu) return;
+        // hidden 与 display 同时收：样式表按 [hidden] 兜底，老代码里还有读 style.display 的判断
+        ctxMenu.hidden = true;
+        ctxMenu.style.display = 'none';
         contextTargetPath = null;
+      }
+      hideCtxMenu();
+
+      // 摆放：内容填好、节点挂进 body 之后再按**实测高度**夹进视口（§6.9）。
+      // 不要回到 `left: Math.min(x, innerWidth - 180)` / `top: Math.min(y, innerHeight - 100)` 那种常数估算 ——
+      // 菜单加了分组与危险项后变高，靠窗口下沿右键时最后一项会被裁掉。
+      function showCtxMenu(x, y) {
+        if (!ctxMenu) return;
+        var item = state.files.find(function (f) { return f.path === contextTargetPath; });
+        if (!item) return;
+        var built = buildFileMenuHtml({
+          canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
+          canRename: true,
+          canRemoveFromList: true
+        });
+        if (!built.hasAny) return;
+        ctxMenu.innerHTML = built.html;
+        ctxMenu.style.left = x + 'px';   // 先落初始位，紧接着由 clampMenuIntoViewport 校正
+        ctxMenu.style.top = y + 'px';
+        ctxMenu.hidden = false;
+        ctxMenu.style.display = 'block';
+        clampMenuIntoViewport(ctxMenu, x, y);
       }
 
       document.getElementById('file-tree').addEventListener('contextmenu', function (e) {
@@ -9522,19 +9881,28 @@
 
       if (ctxMenu) {
         ctxMenu.addEventListener('click', function (e) {
+          var copyBtn = e.target.closest('#ctx-copy-path');
           var renameBtn = e.target.closest('#ctx-rename');
           var removeBtn = e.target.closest('#ctx-remove');
-          if (!renameBtn && !removeBtn) return;
+          if (!copyBtn && !renameBtn && !removeBtn) return;
 
+          // 先取走目标再隐藏：hideCtxMenu() 会把 contextTargetPath 清空
           var targetPath = contextTargetPath;
           hideCtxMenu();
           if (!targetPath) return;
+          var item = state.files.find(function (f) { return f.path === targetPath; });
+          if (!item) return;
 
-          if (renameBtn) {
-            var item = state.files.find(function (f) { return f.path === targetPath; });
-            if (!item) return;
-            var newName = window.prompt('请输入新的文件名：', item.name);
-            if (newName) renameFile(targetPath, newName);
+          if (copyBtn) {
+            // 复制**工作区相对路径**：File System Access API 拿不到磁盘绝对路径，
+            // 所以菜单文案也不能写「绝对路径」，否则等于承诺一件做不到的事。
+            copyTextToClipboard(item.path);
+          } else if (renameBtn) {
+            // 重命名走页面内弹层：输入即校验、能力边界（快照模式只改列表名）在弹层里就讲清，
+            // 真改磁盘的逻辑在 renameFile（src/24-core-files.js）。
+            showRenameDialog(item, function (newName) {
+              if (newName) renameFile(item.path, newName);
+            });
           } else if (removeBtn) {
             var idx = state.files.findIndex(function (f) { return f.path === targetPath; });
             if (idx < 0) return;
@@ -9551,15 +9919,18 @@
         });
       }
 
-      // 点击页面任意位置关闭菜单
+      // 点页面其它位置关闭菜单（用 hidden 判断，不再读内联 style）
       document.addEventListener('mousedown', function (e) {
-        if (ctxMenu && ctxMenu.style.display !== 'none' && !ctxMenu.contains(e.target)) {
+        if (ctxMenu && !ctxMenu.hidden && !ctxMenu.contains(e.target)) {
           hideCtxMenu();
         }
       });
 
       document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') hideCtxMenu();
+        if (e.key !== 'Escape') return;
+        // 重命名弹层自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
+        if (isRenameOpen()) return;
+        hideCtxMenu();
       });
 
   }
@@ -9729,43 +10100,8 @@
         }
         // === CTX_MENU_END ===
 
-        // 把主菜单完整约束在视口内。
-        //
-        // 为什么必须按「实测高度」而不是写死常数：
-        //   菜单高度随内容变化（是否代码块→多一项「更改类型」、是否可缩进、是否有删除项），
-        //   最多约 200px。以前写死 `window.innerHeight - 120` 是按早期 3 项菜单估的，
-        //   后来加了「缩进」二级菜单和「删除」项，菜单变高，
-        //   **在文档靠下的位置右键时，底部的「删除」就会被窗口下沿裁掉**（用户报告的 bug）。
-        //   所以这里改为：菜单插入 DOM 后量真实高度，再决定上/下摆放。
-        //
-        // 摆放规则（与系统右键菜单一致）：
-        //   1. 默认在光标下方展开（top = y）；
-        //   2. 下方放不下就整体上移，让菜单底边贴住视口底部；
-        //   3. 上移后若顶边越过视口（菜单比视口还高），则夹到 0，保证至少能看到顶部；
-        //   4. 横向同理：右边放不下就左移，左移到 0 为止。
-        function clampMenuIntoViewport(menu, x, y) {
-          if (!menu) return;
-          const rect = menu.getBoundingClientRect();
-          const margin = 8;                       // 与视口边缘留一点缝，避免贴死
-          const h = rect.height || 0;
-          const w = rect.width || 0;
-          const vw = window.innerWidth;
-          const vh = window.innerHeight;
-
-          // 纵向：优先在光标下方；放不下就上移贴底；菜单过高时夹到顶部
-          let top = y;
-          if (h && y + h + margin > vh) top = vh - h - margin;
-          if (top < margin) top = margin;
-
-          // 横向：优先在光标右侧；放不下就左移；仍放不下就贴左边
-          let left = x;
-          if (w && x + w + margin > vw) left = x - w;   // 翻到光标左侧（与系统右键菜单一致）
-          if (left + w + margin > vw) left = vw - w - margin;
-          if (left < margin) left = margin;
-
-          menu.style.left = left + 'px';
-          menu.style.top = top + 'px';
-        }
+        // 菜单摆放见 IIFE 顶层的 clampMenuIntoViewport（文档列表菜单也用它）——
+        // 摆放逻辑只留一份，两处各写一遍必然有一个先走偏（§6.9）。
 
         // 「插入」二级菜单的摆放：默认在主菜单右侧展开；
         // 右侧空间不足则翻到左侧，下方空间不足则改为向上对齐，避免被窗口裁掉。
@@ -9897,13 +10233,11 @@
           var menu = document.createElement('div');
           menu.id = 'content-context-menu';
           menu.className = 'context-menu';
-          // 位置：left/top 先按初始估算摆好，等菜单插入 DOM（内容已生成）后再按真实尺寸校正，
-          // 见下方的 clampMenuIntoViewport —— 不能在创建时就把 top 定死。
-          menu.style.cssText = 'display:block;position:fixed;z-index:99999;' +
-            'left:' + Math.min(x, window.innerWidth - 180) + 'px;' +
-            'top:' + y + 'px;' +
-            'min-width:160px;padding:4px;background:var(--drawer-bg);' +
-            'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
+          // 位置：只给初始 left/top，随后由 clampMenuIntoViewport 按真实尺寸校正。
+          // 视觉（position:fixed / min-width / 内边距 / 背景 / 边框 / 阴影 / z-index）全部来自
+          // .context-menu 样式表，不再用 style.cssText 逐条抄一遍 —— 抄的那份迟早与样式表走偏。
+          menu.style.left = x + 'px';
+          menu.style.top = y + 'px';
           var isCodeFileBlock = contentContextTarget && contentContextTarget.tagName === 'PRE' &&
             contentContextTarget.hasAttribute('data-code-file');
           // 「更改类型」只对 Markdown 围栏代码块有效；代码文件本身没有围栏，写入会破坏源码
@@ -10068,17 +10402,6 @@
           contentCtxMenu = menu;
         }
 
-      function showContentCtxMenu_old(x, y) {
-        if (!contentCtxMenu) return;
-        contentCtxMenu.hidden = false;
-          contentCtxMenu.removeAttribute('hidden');
-
-        contentCtxMenu.style.cssText = 'display:block;position:fixed;z-index:99999;' +
-          'left:' + Math.min(x, window.innerWidth - 180) + 'px;' +
-          'top:' + Math.min(y, window.innerHeight - 100) + 'px;' +
-          'min-width:160px;padding:4px;background:var(--drawer-bg);' +
-          'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
-      }
 
       // Esc 逐层关闭（v1.1.32）：先关最内层已展开的二级菜单，再关主菜单。
       // 旧实现一次 Esc 连主菜单一起关，与系统右键菜单的层次感不一致；
@@ -10614,7 +10937,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.37)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.38)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

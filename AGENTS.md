@@ -676,6 +676,25 @@ textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软�
 （静态约束：flex 只能在 `.table-edit-ops`、角格位置、不存在递归 `walk(ch)`）。结构操作仍只走**一次**
 `applySourceChange()`，源码写回仍用 `cutRowSegments` / `splitCellPad` 逐字节保留未改动部分。
 
+### 6.26 重命名只能「新建→写→删旧」；菜单摆放只有一份（v1.1.38）
+
+`FileSystemFileHandle.move()` 在 Chromium 里**只为 OPFS 实现**，用户选中的普通目录句柄恒无该方法 ——
+旧 `renameFile` 靠它改磁盘，于是永远走「只改列表」，重载目录后又变回旧名。现在唯一实现是
+`renameEntryOnDisk()`（`src/24-core-files.js`）：取父目录 → `queryPermission`/`requestPermission('readwrite')`
+→ **按二进制** `arrayBuffer()` 读旧（**不要 `text()`**，会把 GBK/BOM/二进制改坏）→
+`getFileHandle(new,{create:true})` → `createWritable/write/close` → **最后** `removeEntry(旧名)`；
+中途抛错就清掉半成品、**列表名一点都不动**（磁盘与列表要么都改、要么都不改）。
+改名后必须一起搬：`state.files` 的 `name`/`path`、`currentPath` + `document.title`、
+阅读现场的 `lastPath` / `scrollByPath` / `searchTextCache` 键（`migrateReadingStatePath()`）；
+被改名的正是当前文档时走 `openFile(item, true)`（按新路径取句柄，保留滚动）。
+
+**菜单摆放只允许一个实现**：`clampMenuIntoViewport()` 在 IIFE 顶层，文档列表菜单与正文菜单都调它；
+**不要回到 `Math.min(x, innerWidth - 180)` 这类常数估算**，也不要用 `style.cssText` 把 `.context-menu`
+的视觉再抄一遍（两份迟早走偏）。每加一个菜单项就用**独立布尔**传给 `buildFileMenuHtml()`（§6.10）。
+
+**顶层函数写成多行函数体**：`scope_check.js` 按「同缩进的单独 `}`」判区间，单行
+`function isRenameOpen() { … }` 会让它把后面的顶层函数误判成嵌套在内。
+
 ## 7. 如何测试
 
 ```bash
@@ -723,8 +742,9 @@ python serve.py          # → http://localhost:8000
 
 ## 9. 版本号 / CHANGELOG / 备份（**必须执行**）
 
-**规则：改任何项目文件（含文档）之后，必须「升版本号 → 写 CHANGELOG → 跑备份」三步齐全。**
+**规则：改动项目源码之后，必须「升版本号 → 写 CHANGELOG → 跑备份」三步齐全。**
 备份文件名带版本号（`backup/markdown-viewer-v<版本>.zip`），不升版本号就会**覆盖同名旧备份、丢失历史版本**。
+**只改文档或开发脚本时不要升版本号**，按 §9.2 处理（存档仍要跟上）。
 
 ### 9.1 三个动作
 
@@ -756,10 +776,18 @@ python all_backup.py                              # 3) 备份到 backup/
    归一成 `### …`，无标题时与旧版逐字节一致）；不要「一个分类调一次 `--section`」—— 每次调用都是新插
    一条完整记录，同一版本会散成好几条 `## [v…]`（`--force` 也只是再插一条，不是追加进上一条）。
 3. **备份**：`python all_backup.py`。备份前会自动校验图标哈希，失败则中止报错，需先排查再继续；
-   `backup/` 会自动创建。**禁止不升版本号就跑备份。**
-   同一版本分钟内重跑会覆盖该版本 zip（未交付时可用；已交付的历史版本绝不覆盖）。
+   `backup/` 会自动创建。**禁止不升版本号就跑备份**（只改文档/脚本时除外，见 §9.2）；
+   同一版本分钟内重跑会覆盖该版本 zip（仅限未交付；已交付的历史版本绝不覆盖）。
 
 **验证**：`backup/markdown-viewer-v<版本>.zip` 存在、非空，且里面的 `js/app.js` 版本号与 `index.html` 一致。
+
+### 9.2 只改文档 / 开发脚本：不升版本号，但要并进上一版本存档
+
+改**运行时源码**（`src/`、`js/`、`css/`、`index.html`、根 `app.js`、`themes/`、素材）→ 必须升版本号。
+只改**文档**（`AGENTS.md`/`TASKLIST.md`/`CHANGELOG.md`/`README.md`）或**开发脚本**（`tools/`、`tests/`、`*.py`）
+→ **不升版本号、不写 CHANGELOG**，但必须重跑 `python all_backup.py`，把改动**并入上一版本 zip**
+（同名覆盖，仅限该版本尚未交付）。两类都改了按第一条处理。
+判据：**用户刷新浏览器能看到的字节变了吗**。开发脚本不在便携包里、却**在备份里** —— 不重跑备份，用旧 zip 还原就丢了。
 
 ## 10. 其他禁令与常识
 

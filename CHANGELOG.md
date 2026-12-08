@@ -1,5 +1,23 @@
 ---
 
+## [v1.1.38] - 2026-11-18
+### 新增
+- 文档列表右键菜单新增「📋 复制文件路径」：把该文件的工作区相对路径（如 `notes/子目录/a.md`）写进剪贴板，复用 `copyTextToClipboard`（`navigator.clipboard` 不可用时回退 `execCommand`）；拿不到路径时该项不渲染，而不是渲染后点不动。
+- 重命名从 `window.prompt` 换成页面内小弹层 `showRenameDialog()`：预填原名并全选，输入即校验（空名 / 含斜杠或反斜杠 / 与同目录其它文件重名 / 名字没变 → hint 报错且确认按钮置灰），`Enter` 确认、`Esc` 取消，一次 `Esc` 只关最上面那层。
+- 新增纯函数 `buildFileMenuHtml()`（三个独立布尔 `canCopyPath` / `canRename` / `canRemoveFromList`，不复用语义不同的参数）与 `validateRenameName()`，菜单条目改由 JS 生成，`index.html` 的 `#context-menu` 变成空壳容器。
+### 修复
+- **重命名真正改磁盘了**：旧实现只调 `fileHandle.move()`——该 API 在 Chromium 里只为 OPFS 实现，用户选的普通目录句柄 `typeof move !== 'function'`，于是永远走「只改列表」，刷新/重载目录后又变回旧名。现在改成 `renameEntryOnDisk()`：`getDirectoryHandleByPath` 取父目录 → 查询/申请 `readwrite` 权限 → 按**二进制**（`arrayBuffer()`）读旧文件 → `getFileHandle(new, {create:true})` 写入 → `close()` → **最后** `removeEntry(旧名)`；写入中途抛错会清掉半成品并保留旧名，列表名一点都不动（磁盘与列表要么都改、要么都不改）。
+- 改名后一起迁移引用：`state.files` 的 `name`/`path`、`state.currentPath`、`document.title`，以及阅读现场的 `lastPath` 与 `scrollByPath` / `searchTextCache` 键（新函数 `migrateReadingStatePath()`）；被改名的正是当前文档时按新路径 `openFile(item, true)` 重开并保留滚动位置。
+- 右键菜单摆放不再用写死常数：删掉 `Math.min(x, innerWidth - 180)` / `Math.min(y, innerHeight - 100)` 与常量式 `cssText`，改由 IIFE 顶层的 `clampMenuIntoViewport()` 按**实测高度**夹进视口（§6.9），窗口底部/右侧右键时最后一项不再被裁；正文菜单里那份嵌套定义一并搬到顶层，两处共用一个实现。
+### 优化
+- 文件菜单按「普通项 / 危险项」分组：复制文件路径 → 重命名 → 分隔线 → 🗑️ 从列表移除，观感与正文右键菜单一致；`#context-menu` 不再写内联样式，全部交给 `.context-menu` 样式表，避免内联与样式表两份慢慢走偏。
+- 快照模式 / 没有目录句柄 / 权限被拒时如实提示「只改了列表名」并说明原因，不再含糊地说「已重命名（仅当前列表）」。
+### 说明
+- File System Access API **没有 rename、也拿不到磁盘绝对路径**，所以重命名是「新建 → 写入 → 删旧」模拟，「复制文件路径」复制的是工作区相对路径（菜单文案不写「绝对路径」）。
+- 新增 `tests/file_menu_rename_selfcheck.js`（81 项检查：桩化目录句柄后真实执行 `renameFile`，并断言菜单按实测尺寸夹进视口），并做了两次变异反向验证（删掉「删旧名」那行 / `arrayBuffer()` 换成 `text()`）确认自测会变红。
+- 改了 `js/app.js`，请 `Ctrl + F5` 强制刷新。
+- 补充 `AGENTS.md` §6.26：`FileSystemFileHandle.move()` 只为 OPFS 实现（重命名只能「新建→写入→删旧」）、菜单摆放只保留 `clampMenuIntoViewport()` 一份、顶层函数写成多行函数体（`scope_check.js` 按缩进配对大括号）。
+
 ## [v1.1.37] - 2026-11-18
 ### 修复
 - 表格单元格编辑的控件排版错乱：列头的 ＋ / － 竖着堆在第一列、整行错位。原因是给 `th`/`td` 直接加了 `display: flex`，而控件格一旦不是 `table-cell` 就会退出表格布局。现在控件格保持表格单元格，flex 只加在内层 `span.table-edit-ops` 上，每列的 ＋ / － 正常对齐到自己那一列。

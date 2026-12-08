@@ -2713,3 +2713,251 @@
       document.body.removeChild(ta);
     }
   }
+
+  // ============================================================
+  // 文档列表右键菜单 / 重命名（v1.1.38）
+  // 这一组都在 IIFE 顶层：菜单摆放被正文菜单与文档列表菜单**共用**，
+  // HTML 生成 / 重命名校验 / 弹层则被 bindSidebarMenuEvents 与 renameFile 两处调用 ——
+  // 留在某个 bindXxxEvents() 内部就是 §6.13 那类「有声明但对调用方不可见」的隐患。
+  // ============================================================
+
+  // 把菜单完整约束在视口内。
+  //
+  // 为什么必须按「实测高度」而不是写死常数：
+  //   菜单高度随内容变化（是否代码块→多一项「更改类型」、是否可缩进、是否有删除项），
+  //   最多约 200px。以前写死 `window.innerHeight - 120` 是按早期 3 项菜单估的，
+  //   后来加了「缩进」二级菜单和「删除」项，菜单变高，
+  //   **在文档靠下的位置右键时，底部的「删除」就会被窗口下沿裁掉**（用户报告的 bug）。
+  //   所以这里改为：菜单插入 DOM 后量真实高度，再决定上/下摆放。
+  //
+  // 摆放规则（与系统右键菜单一致）：
+  //   1. 默认在光标下方展开（top = y）；
+  //   2. 下方放不下就整体上移，让菜单底边贴住视口底部；
+  //   3. 上移后若顶边越过视口（菜单比视口还高），则夹到 0，保证至少能看到顶部；
+  //   4. 横向同理：右边放不下就左移，左移到 0 为止。
+  function clampMenuIntoViewport(menu, x, y) {
+    if (!menu) return;
+    const rect = menu.getBoundingClientRect();
+    const margin = 8;                       // 与视口边缘留一点缝，避免贴死
+    const h = rect.height || 0;
+    const w = rect.width || 0;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // 纵向：优先在光标下方；放不下就上移贴底；菜单过高时夹到顶部
+    let top = y;
+    if (h && y + h + margin > vh) top = vh - h - margin;
+    if (top < margin) top = margin;
+
+    // 横向：优先在光标右侧；放不下就左移；仍放不下就贴左边
+    let left = x;
+    if (w && x + w + margin > vw) left = x - w;   // 翻到光标左侧（与系统右键菜单一致）
+    if (left + w + margin > vw) left = vw - w - margin;
+    if (left < margin) left = margin;
+
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  // 重命名名字校验（纯函数：只依赖入参，可在 Node 里直接断言，不用开浏览器）。
+  // 返回 { ok, name, newPath, error }：name 是**夹掉首尾空白后**的成品名，
+  // 上层必须用它写回（" a.md" 与 "a.md" 在磁盘上是两个文件，不能让用户无意中造出来）。
+  //
+  // 为什么必须在弹层里「输入即校验」：失败只在 toast 里说一句，用户得反复试；
+  // 而磁盘层面对非法名只会抛一个看不懂的 DOMException。
+  function validateRenameName(rawName, item, files) {
+    const raw = String(rawName == null ? '' : rawName);
+    const name = raw.replace(/^\s+|\s+$/g, '');
+    if (!name) return { ok: false, name: '', newPath: '', error: '文件名不能为空' };
+    // 反斜杠用 fromCharCode 表示：存盘时写成字面量极易被工具链吃掉一层转义
+    if (name.indexOf('/') >= 0 || name.indexOf(String.fromCharCode(92)) >= 0) {
+      return { ok: false, name: '', newPath: '', error: '文件名不能包含路径分隔符（斜杠或反斜杠）' };
+    }
+    if (/^\.+$/.test(name)) {
+      return { ok: false, name: '', newPath: '', error: '不能使用「.」或「..」作为文件名' };
+    }
+    // 以下是 Chromium / Windows 都会直接拒绝的字符（Windows 还拒绝结尾的点与空格）
+    if (/[<>:"|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name)) {
+      return { ok: false, name: '', newPath: '', error: '文件名不能包含 < > : " | ? * 等字符，也不能以点或空格结尾' };
+    }
+    const oldName = item && item.name ? item.name : '';
+    if (name === oldName) {
+      return { ok: false, name: '', newPath: '', error: '文件名没有变化' };
+    }
+    const oldPath = item && item.path ? item.path : oldName;
+    const dir = oldPath.indexOf('/') >= 0 ? oldPath.replace(/[^/]*$/, '') : '';
+    const newPath = dir + name;
+    const list = Array.isArray(files) ? files : [];
+    const clash = list.some(function (f) { return f && f !== item && f.path === newPath; });
+    if (clash) return { ok: false, name: '', newPath: '', error: '同目录下已有同名文件' };
+    return { ok: true, name: name, newPath: newPath, error: '' };
+  }
+
+  // 文档列表右键菜单的 HTML（纯函数，便于脱离浏览器验证结构）。
+  //
+  // 每件事一个**独立布尔**（§6.10 的教训）：关掉「复制文件路径」不许连带把「重命名」也关掉。
+  //   opts.canCopyPath       复制该文件的工作区相对路径（拿不到 path 时传 false，不渲染而不是渲染后点不动）
+  //   opts.canRename         重命名
+  //   opts.canRemoveFromList 从列表移除
+  // 顺序：复制 / 重命名 → 分隔线 → 从列表移除 —— 危险项固定放最末并隔开，与正文右键菜单一致。
+  function buildFileMenuHtml(opts) {
+    const o = opts || {};
+    const copyHtml = o.canCopyPath
+      ? '<button id="ctx-copy-path" class="context-menu-item">📋 复制文件路径</button>'
+      : '';
+    const renameHtml = o.canRename
+      ? '<button id="ctx-rename" class="context-menu-item">✏️ 重命名</button>'
+      : '';
+    const removeHtml = o.canRemoveFromList
+      ? '<button id="ctx-remove" class="context-menu-item ctx-danger">🗑️ 从列表移除</button>'
+      : '';
+    const topHtml = copyHtml + renameHtml;
+    return {
+      html: topHtml +
+        (topHtml && removeHtml ? '<div class="context-menu-sep"></div>' : '') +
+        removeHtml,
+      hasAny: !!(topHtml || removeHtml)
+    };
+  }
+
+  // 重命名弹层（替代 window.prompt）。结构与 showCodeLangPicker 一致：
+  // mask + panel + header/body/footer，role="dialog" / aria-modal，输入框预填并全选。
+  // 取消语义是 callback(null) 之外什么都不做 —— 和原生 prompt 的「取消」一致。
+  // Esc 在 document 捕获阶段收口并 stopPropagation：一次 Esc 只关最上面这一层
+  // （抽屉 / 灯箱 / 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。
+  let renameDialogOpen = false;
+
+  // 注意保持「多行写法」：tools/scope_check.js 靠「缩进相同的单独一行 }」闭合函数区间，
+  // 写成单行 `function foo() { … }` 会让它的区间一直吞到下一个 `  }`，
+  // 把后面几个顶层函数误判成「嵌套在它内部」。
+  function isRenameOpen() {
+    return renameDialogOpen;
+  }
+
+  function showRenameDialog(item, onConfirm) {
+    if (!item) return null;
+    if (renameDialogOpen) return null;   // 同时只允许一层，避免两个弹层叠在一起抢 Esc
+
+    const mask = document.createElement('div');
+    mask.className = 'rename-mask';
+
+    const panel = document.createElement('div');
+    panel.className = 'rename-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', '重命名文件');
+
+    const header = document.createElement('div');
+    header.className = 'rename-header';
+    const title = document.createElement('h2');
+    title.className = 'rename-title';
+    title.textContent = '重命名文件';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'rename-close';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.textContent = '✕';
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'rename-body';
+    const label = document.createElement('label');
+    label.className = 'rename-label';
+    label.setAttribute('for', 'rename-input');
+    label.textContent = '新文件名';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'rename-input';
+    input.className = 'rename-input';
+    input.value = item.name || '';
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    body.appendChild(label);
+    body.appendChild(input);
+
+    const footer = document.createElement('div');
+    footer.className = 'rename-footer';
+    // 提示行同时承担「校验错误」与「这次会改什么」：错误时是红字原因，
+    // 合法时说明「会同时改磁盘名」还是「只改列表名」—— 后者是能力边界，必须提前讲清。
+    const hint = document.createElement('div');
+    hint.className = 'rename-hint';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn';
+    cancelBtn.textContent = '取消';
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'btn btn-primary rename-ok';
+    okBtn.textContent = '重命名';
+    footer.appendChild(hint);
+    footer.appendChild(cancelBtn);
+    footer.appendChild(okBtn);
+
+    panel.appendChild(header);
+    panel.appendChild(body);
+    panel.appendChild(footer);
+    mask.appendChild(panel);
+
+    renameDialogOpen = true;
+
+    let done = false;
+    function close(value) {
+      if (done) return;
+      done = true;
+      renameDialogOpen = false;
+      document.removeEventListener('keydown', onDocKey, true);
+      if (mask.parentNode) mask.parentNode.removeChild(mask);
+      if (value && typeof onConfirm === 'function') onConfirm(value);
+    }
+
+    function sync() {
+      const res = validateRenameName(input.value, item, state.files);
+      okBtn.disabled = !res.ok;
+      if (res.ok) {
+        hint.textContent = state.dirReadOnly
+          ? '快照模式：只会改列表名，磁盘文件名不变'
+          : '将同时修改磁盘上的文件名（内容逐字节不变）';
+      } else {
+        hint.textContent = res.error;
+      }
+      hint.classList.toggle('is-error', !res.ok);
+      return res;
+    }
+
+    function submit() {
+      const res = sync();
+      if (!res.ok) return;
+      close(res.name);
+    }
+
+    // Esc 兜底挂在 document 捕获阶段：焦点落在输入框 / 按钮上都关得掉，
+    // 并阻止抽屉、灯箱、正文菜单那些 document 冒泡处理器连带响应。
+    function onDocKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(null);
+      }
+    }
+
+    input.addEventListener('input', sync);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    });
+    okBtn.addEventListener('click', submit);
+    cancelBtn.addEventListener('click', function () { close(null); });
+    closeBtn.addEventListener('click', function () { close(null); });
+    mask.addEventListener('click', function (e) { if (e.target === mask) close(null); });
+    document.addEventListener('keydown', onDocKey, true);
+
+    document.body.appendChild(mask);
+    sync();   // 初始态：名字没改 → 确认按钮置灰并说明原因
+    try {
+      input.focus({ preventScroll: true });
+    } catch (e) {
+      input.focus();
+    }
+    if (typeof input.select === 'function') input.select();
+    return mask;
+  }

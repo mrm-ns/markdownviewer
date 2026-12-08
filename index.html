@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.37">
+  <link rel="stylesheet" href="css/style.css?v=1.1.38">
 
   
   
@@ -401,11 +401,8 @@
     </div>
   </div>
 
-  <!-- 文档列表右键菜单 -->
-  <div id="context-menu" class="context-menu" hidden>
-    <button id="ctx-rename" class="context-menu-item">✏️ 重命名</button>
-    <button id="ctx-remove" class="context-menu-item ctx-danger">🗑️ 从列表移除</button>
-  </div>
+  <!-- 文档列表右键菜单（条目由 buildFileMenuHtml 按目标动态生成，这里只留空壳容器） -->
+  <div id="context-menu" class="context-menu" hidden></div>
 
   <!-- 正文右键菜单 -->
   <div id="content-context-menu" class="context-menu" hidden>
@@ -414,6 +411,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.37"></script>
+  <script src="app.js?v=1.1.38"></script>
 </body>
 </html>

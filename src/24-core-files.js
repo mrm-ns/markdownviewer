@@ -202,42 +202,133 @@
     return handle;
   }
 
+  // 把 oldName 改名成 newName 真写到磁盘上（v1.1.38）。
+  //
+  // 为什么不用 fileHandle.move()：FileSystemFileHandle.move() 在 Chromium 里**只为 OPFS 实现**，
+  // 用户通过 showDirectoryPicker / <input webkitdirectory> 选出来的普通目录句柄上
+  // `typeof fileHandle.move !== 'function'` —— 于是历史实现恒为 false、磁盘一字未动，
+  // 用户看到的是「提示已重命名（仅当前列表），刷新又变回去」。
+  // File System Access API 没有 rename，只能「读旧字节 → 建新文件 → 写 → close → 删旧名」模拟。
+  //
+  // 顺序不能换：**删旧必须放最后**。删早了等于把原文件弄丢（写入中途失败就是文件消失 + 半成品）。
+  // 返回值 { ok, reason }：reason 给上层决定「是能力不足（只能改列表名）还是真失败（整单放弃）」。
+  async function renameEntryOnDisk(rootHandle, dir, oldName, newName) {
+    if (!rootHandle) return { ok: false, reason: 'no-handle' };
+    let parentHandle;
+    try {
+      parentHandle = await getDirectoryHandleByPath(rootHandle, dir);
+    } catch (e) {
+      return { ok: false, reason: 'no-dir' };
+    }
+    // 写权限先问再做：不要「写了一半才发现没权限」，那时磁盘上已经躺着半成品。
+    try {
+      if (typeof parentHandle.queryPermission === 'function') {
+        let perm = await parentHandle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted' && typeof parentHandle.requestPermission === 'function') {
+          perm = await parentHandle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm !== 'granted') return { ok: false, reason: 'no-permission' };
+      }
+    } catch (e) {
+      return { ok: false, reason: 'no-permission' };
+    }
+
+    let created = false;
+    try {
+      const srcHandle = await parentHandle.getFileHandle(oldName);
+      const srcFile = await srcHandle.getFile();
+      // **按二进制读**（arrayBuffer），不要 text()：重命名不该改字节。
+      // 走 text() 再按 UTF-8 写回会把 GBK / 带 BOM / 二进制内容改坏 —— 重命名不该有这种副作用。
+      const data = await srcFile.arrayBuffer();
+      const dstHandle = await parentHandle.getFileHandle(newName, { create: true });
+      created = true;
+      const writable = await dstHandle.createWritable();
+      await writable.write(data);
+      await writable.close();
+      await parentHandle.removeEntry(oldName);   // 新文件确实写完之后才删旧名
+      return { ok: true, reason: '' };
+    } catch (e) {
+      // 半成品必须清掉：否则磁盘上留一个同名空文件，用户再改一次就撞「同名已存在」
+      if (created) {
+        try { await parentHandle.removeEntry(newName); } catch (e2) { /* 清理失败不影响主判断 */ }
+      }
+      return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  // 改名后把「阅读现场」里的旧路径搬到新路径（§6.23：lastPath + scrollByPath 的键）。
+  // 不迁的话：从 A 改成 B 之后回到 A 找不到（启动时还会白查一次），B 也没有滚动位置。
+  function migrateReadingStatePath(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    const rs = state.readingState || (state.readingState = { lastPath: null, scrollByPath: {} });
+    if (!rs.scrollByPath || typeof rs.scrollByPath !== 'object') rs.scrollByPath = {};
+    if (rs.lastPath === oldPath) rs.lastPath = newPath;
+    if (Object.prototype.hasOwnProperty.call(rs.scrollByPath, oldPath)) {
+      const top = rs.scrollByPath[oldPath];
+      delete rs.scrollByPath[oldPath];
+      // 重新插到末尾：对象 key 顺序就是「最近读过」的顺序，改名后的这篇仍是最新
+      rs.scrollByPath[newPath] = top;
+    }
+    // 全文搜索的文本缓存也按路径索引，顺手搬走，省一次重读
+    if (state.searchTextCache && Object.prototype.hasOwnProperty.call(state.searchTextCache, oldPath)) {
+      state.searchTextCache[newPath] = state.searchTextCache[oldPath];
+      delete state.searchTextCache[oldPath];
+    }
+    saveReadingState();
+  }
+
+  // 重命名：**真改磁盘**（v1.1.38）。历史上这里只有 fileHandle.move()（OPFS 专用），
+  // 所以普通目录下永远只改 state.files、磁盘一字未动（刷新 / ⟳ 重载目录后又变回原名）。
+  // 现在走 renameEntryOnDisk（读旧字节 → 建新 → 写 → close → 删旧名）。
   async function renameFile(path, newName) {
     const item = state.files.find(function (f) { return f.path === path; });
     if (!item) return false;
-    const cleanName = String(newName || '').trim();
-    if (!cleanName || cleanName === item.name) return false;
-    if (cleanName.indexOf('/') >= 0 || cleanName.indexOf('\\') >= 0) {
-      toast('文件名不能包含路径分隔符');
+    // 校验只有一处（validateRenameName，纯函数）：弹层里的「输入即校验」与真正保存共用同一套规则，
+    // 不会出现「弹层里能点确认、保存时才发现非法」。
+    const checked = validateRenameName(newName, item, state.files);
+    if (!checked.ok) {
+      toast(checked.error);
       return false;
     }
+    const cleanName = checked.name;
     const oldPath = item.path;
     const dir = oldPath.indexOf('/') >= 0 ? oldPath.replace(/[^/]*$/, '') : '';
     const newPath = dir + cleanName;
-    if (state.files.some(function (f) { return f.path === newPath && f !== item; })) {
-      toast('同名文件已存在');
-      return false;
-    }
 
+    // ---- 1) 磁盘改名 ----
     let renamedOnDisk = false;
+    let diskNote = '';
     if (state.dirReadOnly) {
-      toast('当前目录为只读模式，无法在磁盘上重命名');
-    } else if (state.dirHandle) {
-      try {
-        const parentHandle = await getDirectoryHandleByPath(state.dirHandle, dir);
-        const fileHandle = await parentHandle.getFileHandle(item.name);
-        if (fileHandle && typeof fileHandle.move === 'function') {
-          await fileHandle.move(cleanName);
-          renamedOnDisk = true;
-        }
-      } catch (e) {
-        console.warn('磁盘重命名失败，改为仅修改列表', e);
+      // 快照模式（<input webkitdirectory>）没有任何可写句柄：这是浏览器能力边界，
+      // 但必须**如实告知**（§6.11 / §6.14 口径），不能让人以为磁盘也改了。
+      diskNote = '快照模式只能改列表名，磁盘文件名不变';
+    } else if (!state.dirHandle) {
+      diskNote = '没有目录句柄，只能改列表名，磁盘文件名不变';
+    } else {
+      const res = await renameEntryOnDisk(state.dirHandle, dir, item.name, cleanName);
+      if (res.ok) {
+        renamedOnDisk = true;
+      } else if (res.reason === 'no-permission') {
+        diskNote = '没有写入权限，只能改列表名，磁盘文件名不变';
+      } else if (res.reason === 'no-handle' || res.reason === 'no-dir') {
+        diskNote = '找不到所在目录的句柄，只能改列表名，磁盘文件名不变';
+      } else {
+        // 真的写失败了（读旧 / 建新 / 写 / 删旧任一步抛错）：磁盘上不能留半成品，
+        // 列表也**不许半改** —— 原名与列表名都保持原样。
+        toast('重命名失败：' + String(res.reason || '').replace(/^error:\s*/, ''));
+        return false;
       }
     }
 
+    // ---- 2) 列表 / 阅读现场 / 快照缓存一起搬 ----
+    const wasCurrent = state.currentPath === oldPath;
     item.name = cleanName;
     item.path = newPath;
-    if (state.currentPath === oldPath) {
+
+    // 阅读现场跟着迁移：否则从 A 改成 B 之后，回到 A 找不到、B 的滚动位置也丢了
+    migrateReadingStatePath(oldPath, newPath);
+
+    if (wasCurrent) {
       state.currentPath = newPath;
       document.title = cleanName + ' - Markdown Viewer';
     }
@@ -257,7 +348,17 @@
       return a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' });
     });
     renderTree();
-    toast(renamedOnDisk ? '已重命名（磁盘+列表）' : '已重命名（仅当前列表）');
+
+    // 被改名的是当前打开的文档：按**新路径**重绑句柄并重渲染（keepScroll 保住阅读位置）。
+    // 磁盘没改名（仅列表）时 getFreshFile 会因新名字取不到文件而回落 item.file（内容仍是它），
+    // 所以这里两条分支都可以安全地走 openFile。
+    if (wasCurrent) {
+      await openFile(item, true);
+    }
+
+    toast(renamedOnDisk
+      ? '已重命名（磁盘 + 列表）'
+      : '已重命名（仅列表名：' + diskNote + '）');
     return true;
   }
 

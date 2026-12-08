@@ -1012,34 +1012,44 @@
 
 
 
-      // 文档列表右键菜单
+      // 文档列表右键菜单（v1.1.38）：复制文件路径 / 重命名 / 从列表移除
       var contextTargetPath = null;
 
-      // 确保菜单挂在 body 上且初始隐藏
+      // 菜单节点挂在 body 上（index.html 里只有空壳）：条目按目标动态生成，
+      // 所以「有没有某一项」由 buildFileMenuHtml 的**独立布尔**决定，不复用语义不同的参数（§6.10）。
       var ctxMenu = document.getElementById('context-menu');
       if (ctxMenu && ctxMenu.parentNode !== document.body) {
         document.body.appendChild(ctxMenu);
       }
-      if (ctxMenu) ctxMenu.style.display = 'none';
-        if (ctxMenu) ctxMenu.hidden = true;
-
-
-      function showCtxMenu(x, y) {
-        if (!ctxMenu) return;
-          ctxMenu.hidden = false;
-
-        ctxMenu.style.cssText = 'display:block;position:fixed;z-index:99999;' +
-          'left:' + Math.min(x, window.innerWidth - 180) + 'px;' +
-          'top:' + Math.min(y, window.innerHeight - 100) + 'px;' +
-          'min-width:160px;padding:4px;background:var(--drawer-bg);' +
-          'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
-      }
 
       function hideCtxMenu() {
-        if (ctxMenu) ctxMenu.style.display = 'none';
-          ctxMenu.hidden = true;
-
+        if (!ctxMenu) return;
+        // hidden 与 display 同时收：样式表按 [hidden] 兜底，老代码里还有读 style.display 的判断
+        ctxMenu.hidden = true;
+        ctxMenu.style.display = 'none';
         contextTargetPath = null;
+      }
+      hideCtxMenu();
+
+      // 摆放：内容填好、节点挂进 body 之后再按**实测高度**夹进视口（§6.9）。
+      // 不要回到 `left: Math.min(x, innerWidth - 180)` / `top: Math.min(y, innerHeight - 100)` 那种常数估算 ——
+      // 菜单加了分组与危险项后变高，靠窗口下沿右键时最后一项会被裁掉。
+      function showCtxMenu(x, y) {
+        if (!ctxMenu) return;
+        var item = state.files.find(function (f) { return f.path === contextTargetPath; });
+        if (!item) return;
+        var built = buildFileMenuHtml({
+          canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
+          canRename: true,
+          canRemoveFromList: true
+        });
+        if (!built.hasAny) return;
+        ctxMenu.innerHTML = built.html;
+        ctxMenu.style.left = x + 'px';   // 先落初始位，紧接着由 clampMenuIntoViewport 校正
+        ctxMenu.style.top = y + 'px';
+        ctxMenu.hidden = false;
+        ctxMenu.style.display = 'block';
+        clampMenuIntoViewport(ctxMenu, x, y);
       }
 
       document.getElementById('file-tree').addEventListener('contextmenu', function (e) {
@@ -1053,19 +1063,28 @@
 
       if (ctxMenu) {
         ctxMenu.addEventListener('click', function (e) {
+          var copyBtn = e.target.closest('#ctx-copy-path');
           var renameBtn = e.target.closest('#ctx-rename');
           var removeBtn = e.target.closest('#ctx-remove');
-          if (!renameBtn && !removeBtn) return;
+          if (!copyBtn && !renameBtn && !removeBtn) return;
 
+          // 先取走目标再隐藏：hideCtxMenu() 会把 contextTargetPath 清空
           var targetPath = contextTargetPath;
           hideCtxMenu();
           if (!targetPath) return;
+          var item = state.files.find(function (f) { return f.path === targetPath; });
+          if (!item) return;
 
-          if (renameBtn) {
-            var item = state.files.find(function (f) { return f.path === targetPath; });
-            if (!item) return;
-            var newName = window.prompt('请输入新的文件名：', item.name);
-            if (newName) renameFile(targetPath, newName);
+          if (copyBtn) {
+            // 复制**工作区相对路径**：File System Access API 拿不到磁盘绝对路径，
+            // 所以菜单文案也不能写「绝对路径」，否则等于承诺一件做不到的事。
+            copyTextToClipboard(item.path);
+          } else if (renameBtn) {
+            // 重命名走页面内弹层：输入即校验、能力边界（快照模式只改列表名）在弹层里就讲清，
+            // 真改磁盘的逻辑在 renameFile（src/24-core-files.js）。
+            showRenameDialog(item, function (newName) {
+              if (newName) renameFile(item.path, newName);
+            });
           } else if (removeBtn) {
             var idx = state.files.findIndex(function (f) { return f.path === targetPath; });
             if (idx < 0) return;
@@ -1082,15 +1101,18 @@
         });
       }
 
-      // 点击页面任意位置关闭菜单
+      // 点页面其它位置关闭菜单（用 hidden 判断，不再读内联 style）
       document.addEventListener('mousedown', function (e) {
-        if (ctxMenu && ctxMenu.style.display !== 'none' && !ctxMenu.contains(e.target)) {
+        if (ctxMenu && !ctxMenu.hidden && !ctxMenu.contains(e.target)) {
           hideCtxMenu();
         }
       });
 
       document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') hideCtxMenu();
+        if (e.key !== 'Escape') return;
+        // 重命名弹层自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
+        if (isRenameOpen()) return;
+        hideCtxMenu();
       });
 
   }
@@ -1260,43 +1282,8 @@
         }
         // === CTX_MENU_END ===
 
-        // 把主菜单完整约束在视口内。
-        //
-        // 为什么必须按「实测高度」而不是写死常数：
-        //   菜单高度随内容变化（是否代码块→多一项「更改类型」、是否可缩进、是否有删除项），
-        //   最多约 200px。以前写死 `window.innerHeight - 120` 是按早期 3 项菜单估的，
-        //   后来加了「缩进」二级菜单和「删除」项，菜单变高，
-        //   **在文档靠下的位置右键时，底部的「删除」就会被窗口下沿裁掉**（用户报告的 bug）。
-        //   所以这里改为：菜单插入 DOM 后量真实高度，再决定上/下摆放。
-        //
-        // 摆放规则（与系统右键菜单一致）：
-        //   1. 默认在光标下方展开（top = y）；
-        //   2. 下方放不下就整体上移，让菜单底边贴住视口底部；
-        //   3. 上移后若顶边越过视口（菜单比视口还高），则夹到 0，保证至少能看到顶部；
-        //   4. 横向同理：右边放不下就左移，左移到 0 为止。
-        function clampMenuIntoViewport(menu, x, y) {
-          if (!menu) return;
-          const rect = menu.getBoundingClientRect();
-          const margin = 8;                       // 与视口边缘留一点缝，避免贴死
-          const h = rect.height || 0;
-          const w = rect.width || 0;
-          const vw = window.innerWidth;
-          const vh = window.innerHeight;
-
-          // 纵向：优先在光标下方；放不下就上移贴底；菜单过高时夹到顶部
-          let top = y;
-          if (h && y + h + margin > vh) top = vh - h - margin;
-          if (top < margin) top = margin;
-
-          // 横向：优先在光标右侧；放不下就左移；仍放不下就贴左边
-          let left = x;
-          if (w && x + w + margin > vw) left = x - w;   // 翻到光标左侧（与系统右键菜单一致）
-          if (left + w + margin > vw) left = vw - w - margin;
-          if (left < margin) left = margin;
-
-          menu.style.left = left + 'px';
-          menu.style.top = top + 'px';
-        }
+        // 菜单摆放见 IIFE 顶层的 clampMenuIntoViewport（文档列表菜单也用它）——
+        // 摆放逻辑只留一份，两处各写一遍必然有一个先走偏（§6.9）。
 
         // 「插入」二级菜单的摆放：默认在主菜单右侧展开；
         // 右侧空间不足则翻到左侧，下方空间不足则改为向上对齐，避免被窗口裁掉。
@@ -1428,13 +1415,11 @@
           var menu = document.createElement('div');
           menu.id = 'content-context-menu';
           menu.className = 'context-menu';
-          // 位置：left/top 先按初始估算摆好，等菜单插入 DOM（内容已生成）后再按真实尺寸校正，
-          // 见下方的 clampMenuIntoViewport —— 不能在创建时就把 top 定死。
-          menu.style.cssText = 'display:block;position:fixed;z-index:99999;' +
-            'left:' + Math.min(x, window.innerWidth - 180) + 'px;' +
-            'top:' + y + 'px;' +
-            'min-width:160px;padding:4px;background:var(--drawer-bg);' +
-            'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
+          // 位置：只给初始 left/top，随后由 clampMenuIntoViewport 按真实尺寸校正。
+          // 视觉（position:fixed / min-width / 内边距 / 背景 / 边框 / 阴影 / z-index）全部来自
+          // .context-menu 样式表，不再用 style.cssText 逐条抄一遍 —— 抄的那份迟早与样式表走偏。
+          menu.style.left = x + 'px';
+          menu.style.top = y + 'px';
           var isCodeFileBlock = contentContextTarget && contentContextTarget.tagName === 'PRE' &&
             contentContextTarget.hasAttribute('data-code-file');
           // 「更改类型」只对 Markdown 围栏代码块有效；代码文件本身没有围栏，写入会破坏源码
@@ -1599,17 +1584,6 @@
           contentCtxMenu = menu;
         }
 
-      function showContentCtxMenu_old(x, y) {
-        if (!contentCtxMenu) return;
-        contentCtxMenu.hidden = false;
-          contentCtxMenu.removeAttribute('hidden');
-
-        contentCtxMenu.style.cssText = 'display:block;position:fixed;z-index:99999;' +
-          'left:' + Math.min(x, window.innerWidth - 180) + 'px;' +
-          'top:' + Math.min(y, window.innerHeight - 100) + 'px;' +
-          'min-width:160px;padding:4px;background:var(--drawer-bg);' +
-          'border:1px solid var(--drawer-border);border-radius:8px;box-shadow:var(--shadow);';
-      }
 
       // Esc 逐层关闭（v1.1.32）：先关最内层已展开的二级菜单，再关主菜单。
       // 旧实现一次 Esc 连主菜单一起关，与系统右键菜单的层次感不一致；
@@ -2145,7 +2119,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.37)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.38)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();
