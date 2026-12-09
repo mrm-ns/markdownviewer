@@ -24,6 +24,7 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const filesSrc = fs.readFileSync(path.join(ROOT, 'src', '24-core-files.js'), 'utf8');
 const blockSrc = fs.readFileSync(path.join(ROOT, 'src', '31-core-block.js'), 'utf8');
+const utilSrc = fs.readFileSync(path.join(ROOT, 'src', '10-core-util.js'), 'utf8');
 const bundled = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
 const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 
@@ -78,20 +79,31 @@ function sliceFunction(src, name) {
   return src.slice(start, i);
 }
 
+// v1.1.39 起 renameEntryOnDisk 的权限块抽成了 ensureWritePermission，
+// validateRenameName 复用 validateEntryNameShape，菜单改用 menuItemHtml / joinMenuGroups，
+// 路径一律走 trimDirPath / parentDirOf / joinDirName —— 切片清单必须跟着长（缺一个就 ReferenceError）
 const parts = [
+  sliceFunction(utilSrc, 'trimDirPath'),
+  sliceFunction(utilSrc, 'parentDirOf'),
+  sliceFunction(utilSrc, 'joinDirName'),
   sliceFunction(filesSrc, 'getDirectoryHandleByPath'),
+  sliceFunction(filesSrc, 'ensureWritePermission'),
   sliceFunction(filesSrc, 'renameEntryOnDisk'),
   sliceFunction(filesSrc, 'migrateReadingStatePath'),
   sliceFunction(filesSrc, 'renameFile'),
+  sliceFunction(blockSrc, 'validateEntryNameShape'),
   sliceFunction(blockSrc, 'validateRenameName'),
+  sliceFunction(blockSrc, 'menuItemHtml'),
+  sliceFunction(blockSrc, 'joinMenuGroups'),
   sliceFunction(blockSrc, 'buildFileMenuHtml'),
   sliceFunction(blockSrc, 'clampMenuIntoViewport')
 ].join('\n');
 
 const factory = new Function(
-  'state', 'toast', 'document', 'saveReadingState', 'renderTree', 'openFile', 'saveSnapshotToDb', 'console', 'window',
+  'state', 'toast', 'document', 'saveReadingState', 'renderTree', 'openFile', 'saveSnapshotToDb', 'console', 'window', 'escapeHtml',
   parts + '\n' +
   'return { getDirectoryHandleByPath: getDirectoryHandleByPath,' +
+  ' ensureWritePermission: ensureWritePermission,' +
   ' renameEntryOnDisk: renameEntryOnDisk,' +
   ' migrateReadingStatePath: migrateReadingStatePath,' +
   ' renameFile: renameFile,' +
@@ -193,7 +205,11 @@ function makeEnv(opts) {
     async function (item, keepScroll) { openCalls.push({ path: item.path, keepScroll: !!keepScroll }); },
     async function () { saved.snapshot++; },
     { warn: function () {}, log: function () {} },
-    windowStub
+    windowStub,
+    function (v) {
+      return String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
   );
 
   return {

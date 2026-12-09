@@ -2984,6 +2984,17 @@ body.lightbox-open .content {
   box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
 
+/* 「移动到…」弹层里是 <select>，沿用同一个输入框外观（v1.1.39）：
+   只补指针与下拉项配色 —— 深色主题下原生 option 默认是浅底浅字，几乎看不见 */
+select.rename-input {
+  cursor: pointer;
+}
+
+select.rename-input option {
+  color: var(--app-fg);
+  background: var(--input-bg);
+}
+
 .rename-footer {
   display: flex;
   align-items: center;

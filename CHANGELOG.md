@@ -1,5 +1,21 @@
 ---
 
+## [v1.1.39] - 2026-11-19
+### 新增
+- **笔记库写操作补全：新建文档 / 新建文件夹 / 移动到…**：文件树标题栏新增 `＋` 入口，右键菜单按目标分三种（文件 / 目录 / 树空白处）。右键目录项时新建到该目录下，右键文件时新建到它所在目录。名字校验与重命名共用同一套规则（`validateEntryNameShape`），输入即校验、非法时确认按钮置灰。
+- **新建走「先进列表、后写磁盘」**：失败按 path 精确回滚，磁盘上的半成品一并清掉，绝不留下「磁盘上有、列表里没有」的孤儿文件。新建的空文档会在磁盘上真落一个 0 字节文件 —— 只加列表的话，写回内容时 `getFileHandle` 不带 `create` 会 NotFoundError，刷新一次文档就没了。
+- **移动到…**：目标目录用下拉选（根目录 + 所有已知目录，自动排除文件当前所在目录），底层是「二进制读 → 建目标 → 写 → 删源」，**不用** `FileSystemFileHandle.move()`（该方法在 Chromium 里只为 OPFS 实现，普通目录句柄恒没有它）。移动后 `item.path` / `currentPath` + `document.title` / 阅读现场（`lastPath` + `scrollByPath`）/ `searchTextCache` 四处一起搬。
+- **空目录也能出现在文件树里**：新增 `state.folders`，`buildTree(files, extraFolders)` 先把它们铺成目录节点；`listFilesFromDirectoryHandle` 现在会把目录自身也记一条（`dir: true`），所以重载目录、缓存快照重启后新建的空文件夹仍在 —— 文件树是拿文件路径反推的，空目录反推不出来。
+### 修复
+- **目标同名的移动会静默覆盖**：`getFileHandle(name, { create: true })` 对已存在的文件是覆盖而不是报错，等于数据丢失。现在移动前先不带 `create` 探一次存在性并拒绝；列表层与磁盘层各判一次（列表挡住「树里已有」，磁盘挡住「树里没索引的同名文件」）。
+- **弹层状态变量改名**：`renameDialogOpen` → `promptDialogOpen`（骨架已由重命名 / 新建 / 移动到… 三处共用）；`isRenameOpen()` 的名字与语义保持不变，既有调用点不受影响。
+### 优化
+- 重命名弹层的骨架抽成 `buildDialogShell()`，`showRenameDialog` 退化成薄壳，新增 `showCreateDialog` / `showMoveDialog` 复用同一层：Esc 一次只关最上面那一层，同一时刻只允许一层。
+- 菜单 HTML 改用 `menuItemHtml()` + `joinMenuGroups()` 生成：空组自动省略，永远不会出现「两条分隔线相邻」或开头/结尾的孤立分隔线；能力不足（快照模式）的条目一律留在菜单里置灰并用 `title` 写明原因，而不是让功能消失。
+### 说明
+- 快照模式下写盘不可能（浏览器不允许脚本重写用户选过的目录），创建与移动一律如实拒绝并引导「打开文件夹」重新授权，不会只往内存里塞条目假装成功。
+- 新增自测 `tests/file_menu_write_selfcheck.js`（107 项断言，`REVERSE=1` 反向验证同样成立）：桩化目录句柄真实执行建 / 移 / 回滚，断言删源在写完之后、失败清理半成品、四处路径迁移、菜单分组与置灰原因。
+
 ## [v1.1.38] - 2026-11-18
 ### 新增
 - 文档列表右键菜单新增「📋 复制文件路径」：把该文件的工作区相对路径（如 `notes/子目录/a.md`）写进剪贴板，复用 `copyTextToClipboard`（`navigator.clipboard` 不可用时回退 `execCommand`）；拿不到路径时该项不渲染，而不是渲染后点不动。

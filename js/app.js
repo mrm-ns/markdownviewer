@@ -46,6 +46,25 @@
     return String(nameOrPath || '').replace(/^.*[\\/]/, '');
   }
 
+  // ---------- 工作区路径小工具（v1.1.39） ----------
+  // 全项目对「目录前缀」只有一种写法：**不带**结尾斜杠（根目录是 ''）。
+  // 新建 / 移动 / 菜单目标目录都靠这三个函数，别在调用处手写字符串切片 ——
+  // 少写一次 replace 就会拼出 'notes//a.md' 这种路径，树里凭空多一级空目录。
+  function trimDirPath(dir) {
+    return String(dir == null ? '' : dir).replace(/^\/+|\/+$/g, '');
+  }
+
+  function parentDirOf(path) {
+    const p = String(path == null ? '' : path);
+    const i = p.lastIndexOf('/');
+    return i >= 0 ? p.slice(0, i) : '';
+  }
+
+  function joinDirName(dir, name) {
+    const d = trimDirPath(dir);
+    return d ? d + '/' + String(name == null ? '' : name) : String(name == null ? '' : name);
+  }
+
   // 返回该文件应使用的代码块语言；Markdown 或未识别的类型返回 ''
   function getFileLang(nameOrPath) {
     const base = baseName(nameOrPath).toLowerCase();
@@ -733,6 +752,10 @@
     toolbarCollapsed: false,
     // 目录展开态：现在会持久化到 localStorage（刷新后仍保持展开）
     expandedFolders: new Set(), // 文件树中已展开的目录路径（默认收起）
+    // 显式新建的空目录（v1.1.39）：路径**不带**结尾斜杠（根目录用 ''）。
+    // 文件树是由 state.files 的路径反推出来的，空目录不出现在任何文件路径里 ——
+    // 没有这个数组，「新建文件夹」之后树上什么也看不到（§6.26：列表与磁盘要么都变、要么都不变）。
+    folders: [],
     // 阅读现场（v1.1.25）：lastPath = 上次读到的文档；scrollByPath = 每篇文档的滚动位置。
     // 两者都存在 localStorage（见 24-core-files.js 的 loadReadingState / saveReadingState），
     // 启动时先恢复目录、再恢复文档与滚动位置。
@@ -2007,6 +2030,9 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    // webkitdirectory 模式拿不到目录条目（浏览器只给文件），所以重建索引时清空空目录缓存，
+    // 免得把上一次目录里的空文件夹挂到这一个目录上（v1.1.39）
+    state.folders = [];
     renderTree();
     if (files.length > 0) {
       if (autoOpen) {
@@ -2108,8 +2134,21 @@
     toast('已打开：' + item.name);
   }
 
-  function buildTree(files) {
+  // extraFolders（v1.1.39）：显式新建的空目录。文件树是从文件路径反推的，
+  // 空目录不在任何文件路径里 → 不把 state.folders 铺进来就永远看不到它。
+  function buildTree(files, extraFolders) {
     const root = { name: '', children: new Map(), files: [] };
+    // 先建目录节点（空目录也要有），再塞文件；节点 name 取最后一段。
+    (extraFolders || []).forEach(function (dirPath) {
+      const parts = String(dirPath || '').split(/[\\/]/).filter(Boolean);
+      let node = root;
+      parts.forEach(function (part) {
+        if (!node.children.has(part)) {
+          node.children.set(part, { name: part, children: new Map(), files: [] });
+        }
+        node = node.children.get(part);
+      });
+    });
     files.forEach(function (item) {
       const parts = item.path.split(/[\\/]/);
       const fileName = parts.pop();
@@ -2134,7 +2173,14 @@
 
     const files = [];
     const imageMap = {};
+    const dirs = [];
     wrapped.forEach(function (item) {
+      // 目录条目（dir: true，来自 listFilesFromDirectoryHandle）：只用来补出空目录
+      if (item.dir) {
+        const dirPath = trimDirPath(item.path);
+        if (dirPath) dirs.push(dirPath);
+        return;
+      }
       if (isSupportedFile(item.name)) {
         files.push({ path: item.path, name: item.name, file: item.file });
       } else if (isImageFile(item.name)) {
@@ -2150,6 +2196,7 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    state.folders = dirs;
     renderTree();
     if (files.length > 0) {
       if (autoOpen) {
@@ -2193,17 +2240,8 @@
       return { ok: false, reason: 'no-dir' };
     }
     // 写权限先问再做：不要「写了一半才发现没权限」，那时磁盘上已经躺着半成品。
-    try {
-      if (typeof parentHandle.queryPermission === 'function') {
-        let perm = await parentHandle.queryPermission({ mode: 'readwrite' });
-        if (perm !== 'granted' && typeof parentHandle.requestPermission === 'function') {
-          perm = await parentHandle.requestPermission({ mode: 'readwrite' });
-        }
-        if (perm !== 'granted') return { ok: false, reason: 'no-permission' };
-      }
-    } catch (e) {
-      return { ok: false, reason: 'no-permission' };
-    }
+    const perm = await ensureWritePermission(parentHandle);
+    if (!perm.ok) return perm;
 
     let created = false;
     try {
@@ -2334,6 +2372,260 @@
     return true;
   }
 
+  // ---------- 笔记库写操作：新建 / 移动（v1.1.39） ----------
+
+  // 写盘权限的唯一判据（§6.11：句柄是「真正改磁盘」的增强路径，快照是兜底路径）。
+  // 与 renameEntryOnDisk 原来是同一段内联代码，抽出来给新建 / 移动共用 —— 三处各写一份必然走偏。
+  async function ensureWritePermission(handle) {
+    if (!handle) return { ok: false, reason: 'no-handle' };
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        let perm = await handle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted' && typeof handle.requestPermission === 'function') {
+          perm = await handle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm !== 'granted') return { ok: false, reason: 'no-permission' };
+      }
+    } catch (e) {
+      return { ok: false, reason: 'no-permission' };
+    }
+    return { ok: true, reason: '' };
+  }
+
+  // 磁盘失败原因 → 中文。只在这里翻译一次，调用处一律 toast('…失败：' + describeDiskReason(reason))。
+  function describeDiskReason(reason) {
+    const r = String(reason || '');
+    if (r === 'no-handle') return '当前没有目录句柄（快照模式或未打开目录）';
+    if (r === 'no-permission') return '目录写入权限未授予';
+    if (r === 'no-dir') return '目录在磁盘上不存在';
+    if (r === 'no-target-dir') return '目标目录不可用';
+    if (r === 'same-dir') return '已经在该目录下';
+    if (r === 'exists') return '目标目录下已有同名文件';
+    if (r === 'no-source') return '源文件在磁盘上不存在';
+    if (r.indexOf('error:') === 0) return '写入失败：' + r.slice(6);
+    return r || '未知原因';
+  }
+
+  // 新建空文档 / 空目录。kind: 'file' | 'folder'
+  // 顺序：先建 → 再写 → 失败清半成品（与 renameEntryOnDisk 同一套纪律）。
+  async function createEntryOnDisk(rootHandle, dir, name, kind) {
+    if (!rootHandle) return { ok: false, reason: 'no-handle' };
+    let parentHandle;
+    try {
+      parentHandle = await getDirectoryHandleByPath(rootHandle, dir);
+    } catch (e) {
+      return { ok: false, reason: 'no-dir' };
+    }
+    const perm = await ensureWritePermission(parentHandle);
+    if (!perm.ok) return perm;
+
+    let created = false;
+    try {
+      if (kind === 'folder') {
+        await parentHandle.getDirectoryHandle(name, { create: true });
+        return { ok: true, reason: '' };
+      }
+      const handle = await parentHandle.getFileHandle(name, { create: true });
+      created = true;
+      // 空文档也要**真的在磁盘上落一个 0 字节文件**：只往列表里加的话，
+      // 写回内容时 getFileHandle(name)（不带 create）会 NotFoundError，刷新一次文档就没了。
+      // 列表节点是先加、失败再回滚的，所以不会留下「磁盘上有、列表里没有」的孤儿文件。
+      const writable = await handle.createWritable();
+      await writable.write('');
+      await writable.close();
+      return { ok: true, reason: '' };
+    } catch (e) {
+      if (created) {
+        try { await parentHandle.removeEntry(name); } catch (e2) { /* 清理失败不影响主判断 */ }
+      }
+      return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  // 移动 = 复制到目标 + 删源。**不要**改用 FileSystemFileHandle.move()：
+  // 那个方法在 Chromium 里只为 OPFS 实现，用户选中的普通目录句柄恒没有它（§6.26 已踩过）。
+  // 三种不可继续的情况一律在「建任何东西之前」判掉：同目录、目标目录不可用、目标同名。
+  async function moveEntryOnDisk(rootHandle, fromDir, name, toDir) {
+    if (!rootHandle) return { ok: false, reason: 'no-handle' };
+    if (trimDirPath(fromDir) === trimDirPath(toDir)) return { ok: false, reason: 'same-dir' };
+    let srcHandle;
+    let dstDirHandle;
+    try {
+      srcHandle = await getDirectoryHandleByPath(rootHandle, fromDir);
+    } catch (e) {
+      return { ok: false, reason: 'no-dir' };
+    }
+    try {
+      dstDirHandle = await getDirectoryHandleByPath(rootHandle, toDir);
+    } catch (e) {
+      return { ok: false, reason: 'no-target-dir' };
+    }
+    const permSrc = await ensureWritePermission(srcHandle);
+    if (!permSrc.ok) return permSrc;
+    const permDst = await ensureWritePermission(dstDirHandle);
+    if (!permDst.ok) return permDst;
+
+    let created = false;
+    try {
+      // 目标同名必须先判：`getFileHandle(name, {create:true})` 会**静默覆盖**目标文件，
+      // 那是数据丢失，比「移动失败」严重得多。不带 create 抛 NotFoundError 才说明「没有」。
+      let exists = true;
+      try {
+        await dstDirHandle.getFileHandle(name);
+      } catch (e) {
+        exists = false;
+      }
+      if (exists) return { ok: false, reason: 'exists' };
+
+      const srcFile = await (await srcHandle.getFileHandle(name)).getFile();
+      // **按二进制读**（arrayBuffer），不要 text()：移动不该改字节（GBK / BOM / 二进制）。
+      const data = await srcFile.arrayBuffer();
+      const dstHandle = await dstDirHandle.getFileHandle(name, { create: true });
+      created = true;
+      const writable = await dstHandle.createWritable();
+      await writable.write(data);
+      await writable.close();
+      await srcHandle.removeEntry(name);   // 新文件确实写完之后才删源
+      return { ok: true, reason: '' };
+    } catch (e) {
+      if (created) {
+        try { await dstDirHandle.removeEntry(name); } catch (e2) { /* 清理失败不影响主判断 */ }
+      }
+      return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  function sortWorkspaceFiles() {
+    state.files.sort(function (a, b) {
+      return a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+
+  // 「移动到…」的目标候选：所有文件的父目录 ∪ 显式空目录，按中文/数字排序。
+  // 根目录（''）**不在**返回值里 —— 调用方自己加上（根是「取消/原地」之外的第一个选项）。
+  function listWorkspaceDirs() {
+    const set = new Set();
+    (state.files || []).forEach(function (f) {
+      set.add(parentDirOf(f.path));
+    });
+    (state.folders || []).forEach(function (d) {
+      set.add(trimDirPath(d));
+    });
+    const dirs = [];
+    set.forEach(function (d) { if (d) dirs.push(d); });
+    dirs.sort(function (a, b) {
+      return a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
+    });
+    return dirs;
+  }
+
+  // 新建文档 / 文件夹：**先进列表、后写磁盘**，写失败按 path 精确回滚。
+  // 反过来（先写磁盘）会让「列表里没有、磁盘上有」的孤儿文件留在用户目录里 —— 极难发现。
+  async function createNewEntry(dir, name, kind) {
+    const targetDir = trimDirPath(dir);
+    const isFolder = kind === 'folder';
+    const check = validateCreateName(name, {
+      dir: targetDir,
+      kind: kind,
+      files: state.files,
+      folders: state.folders
+    });
+    if (!check.ok) { toast(check.error); return false; }
+
+    // 快照模式 / 没有句柄：浏览器**不允许**脚本重读用户选过的目录（§6.14），写盘不可能。
+    // 如实告知并引导重新授权；绝不只往内存快照里塞一个条目假装成功。
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法新建：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+
+    const newPath = check.path;
+    let item = null;
+    if (isFolder) {
+      state.folders.push(newPath);
+    } else {
+      item = {
+        path: newPath,
+        name: check.name,
+        file: new File([''], check.name, { type: isMarkdownFile(check.name) ? 'text/markdown' : 'text/plain' })
+      };
+      state.files.push(item);
+      sortWorkspaceFiles();
+    }
+    // 目标目录（与新文件夹自身）必须展开：否则「新建成功，但树上什么都没变」。
+    if (targetDir) state.expandedFolders.add(targetDir);
+    if (isFolder) state.expandedFolders.add(newPath);
+    saveExpandedFolders();
+    renderTree();
+
+    const res = await createEntryOnDisk(state.dirHandle, targetDir, check.name, kind);
+    if (!res.ok) {
+      // 回滚用 path 精确匹配，不按下标 —— 等待期间列表可能被别的操作改过。
+      if (isFolder) {
+        state.folders = state.folders.filter(function (d) { return d !== newPath; });
+        state.expandedFolders.delete(newPath);
+      } else {
+        state.files = state.files.filter(function (f) { return f.path !== newPath; });
+      }
+      saveExpandedFolders();
+      renderTree();
+      toast('新建失败：' + describeDiskReason(res.reason));
+      return false;
+    }
+
+    if (isFolder) {
+      toast('已新建文件夹：' + check.name);
+      return true;
+    }
+    toast('已新建文档：' + check.name);
+    await openFile(item);
+    return true;
+  }
+
+  // 移动文件到另一个目录：磁盘 + 列表 + 阅读现场 + 「当前文档」四处必须一起动。
+  async function moveFile(path, toDir) {
+    const item = state.files.find(function (f) { return f.path === path; });
+    if (!item) return false;
+    const targetDir = trimDirPath(toDir);
+    const fromDir = parentDirOf(item.path);
+    if (targetDir === fromDir) { toast('已经在该目录下'); return false; }
+
+    // 列表里先判一次重名（能直接看出「树里已经有一个」）；磁盘判据在 moveEntryOnDisk 里
+    // （挡住「树里没索引的同名文件」）。两处都判是刻意的，缺一处就会静默覆盖。
+    const newPath = joinDirName(targetDir, item.name);
+    const clash = (state.files || []).some(function (f) { return f.path === newPath; }) ||
+      (state.folders || []).some(function (d) { return d === newPath; });
+    if (clash) { toast('目标目录下已有同名文件'); return false; }
+
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法移动：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+
+    const res = await moveEntryOnDisk(state.dirHandle, fromDir, item.name, targetDir);
+    if (!res.ok) {
+      // 磁盘没动 → 列表也一动不动（要么都改、要么都不改）
+      toast('移动失败：' + describeDiskReason(res.reason));
+      return false;
+    }
+
+    const wasCurrent = state.currentPath === path;
+    item.path = newPath;
+    migrateReadingStatePath(path, newPath);
+    if (wasCurrent) {
+      state.currentPath = newPath;
+      document.title = item.name + ' - Markdown Viewer';
+    }
+    if (targetDir) state.expandedFolders.add(targetDir);
+    saveExpandedFolders();
+    sortWorkspaceFiles();
+    renderTree();
+    // 当前文档按新路径重绑句柄并重渲染（keepScroll 保住阅读位置）
+    if (wasCurrent) await openFile(item, true);
+    toast('已移动到：' + (targetDir || '根目录'));
+    return true;
+  }
+
 
   function renderTree() {
     const container = document.getElementById('file-tree');
@@ -2367,15 +2659,19 @@
         })
       : state.files;
 
+    // 搜索时不铺空目录：搜索结果里冒出「没命中的空文件夹」会让人以为它命中了。
+    const extraFolders = state.search ? [] : (state.folders || []);
+    const hasAnyNode = filtered.length > 0 || extraFolders.length > 0;
+
     countEl.textContent = filtered.length ? filtered.length + ' 个文件' : '';
-    if (filtered.length === 0) {
+    if (!hasAnyNode) {
       container.innerHTML = '';
       emptyTip.style.display = '';
       return;
     }
     emptyTip.style.display = 'none';
     expandAncestors(state.currentPath);
-    container.innerHTML = renderNode(buildTree(filtered), '');
+    container.innerHTML = renderNode(buildTree(filtered, extraFolders), '');
   }
 
   // 行片段高亮：从原始行文本切窗口（约 80 字符），再按位置分别转义并包裹 <mark>
@@ -6987,38 +7283,96 @@
     menu.style.top = top + 'px';
   }
 
-  // 重命名名字校验（纯函数：只依赖入参，可在 Node 里直接断言，不用开浏览器）。
-  // 返回 { ok, name, newPath, error }：name 是**夹掉首尾空白后**的成品名，
+  // 名字的**形状**校验（纯函数：只依赖入参，可在 Node 里直接断言，不用开浏览器）。
+  // 重命名与新建共用这一段，但撞名口径不同（重命名里同名 = 「没有变化」，新建里 = 「已存在」），
+  // 所以撞名判断留在两个上层函数里，这里只判「这个名字能不能当文件名」。
+  // 返回 { ok, name, error }：name 是**夹掉首尾空白后**的成品名，
   // 上层必须用它写回（" a.md" 与 "a.md" 在磁盘上是两个文件，不能让用户无意中造出来）。
   //
   // 为什么必须在弹层里「输入即校验」：失败只在 toast 里说一句，用户得反复试；
   // 而磁盘层面对非法名只会抛一个看不懂的 DOMException。
-  function validateRenameName(rawName, item, files) {
+  function validateEntryNameShape(rawName) {
     const raw = String(rawName == null ? '' : rawName);
     const name = raw.replace(/^\s+|\s+$/g, '');
-    if (!name) return { ok: false, name: '', newPath: '', error: '文件名不能为空' };
+    if (!name) return { ok: false, name: '', error: '文件名不能为空' };
     // 反斜杠用 fromCharCode 表示：存盘时写成字面量极易被工具链吃掉一层转义
     if (name.indexOf('/') >= 0 || name.indexOf(String.fromCharCode(92)) >= 0) {
-      return { ok: false, name: '', newPath: '', error: '文件名不能包含路径分隔符（斜杠或反斜杠）' };
+      return { ok: false, name: '', error: '文件名不能包含路径分隔符（斜杠或反斜杠）' };
     }
     if (/^\.+$/.test(name)) {
-      return { ok: false, name: '', newPath: '', error: '不能使用「.」或「..」作为文件名' };
+      return { ok: false, name: '', error: '不能使用「.」或「..」作为文件名' };
     }
     // 以下是 Chromium / Windows 都会直接拒绝的字符（Windows 还拒绝结尾的点与空格）
     if (/[<>:"|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name)) {
-      return { ok: false, name: '', newPath: '', error: '文件名不能包含 < > : " | ? * 等字符，也不能以点或空格结尾' };
+      return { ok: false, name: '', error: '文件名不能包含 < > : " | ? * 等字符，也不能以点或空格结尾' };
     }
+    return { ok: true, name: name, error: '' };
+  }
+
+  // 重命名名字校验（形状规则 + 「没变化」+ 目标路径撞列表）。
+  // 返回 { ok, name, newPath, error }。
+  function validateRenameName(rawName, item, files) {
+    const shape = validateEntryNameShape(rawName);
+    if (!shape.ok) return { ok: false, name: '', newPath: '', error: shape.error };
+    const name = shape.name;
     const oldName = item && item.name ? item.name : '';
     if (name === oldName) {
       return { ok: false, name: '', newPath: '', error: '文件名没有变化' };
     }
     const oldPath = item && item.path ? item.path : oldName;
-    const dir = oldPath.indexOf('/') >= 0 ? oldPath.replace(/[^/]*$/, '') : '';
-    const newPath = dir + name;
+    // 路径一律走 trimDirPath / parentDirOf / joinDirName：手写切片会拼出 'notes//a.md'
+    const newPath = joinDirName(parentDirOf(oldPath), name);
     const list = Array.isArray(files) ? files : [];
     const clash = list.some(function (f) { return f && f !== item && f.path === newPath; });
     if (clash) return { ok: false, name: '', newPath: '', error: '同目录下已有同名文件' };
     return { ok: true, name: name, newPath: newPath, error: '' };
+  }
+
+  // 新建文档 / 文件夹的名字校验（纯函数）。
+  // 与重命名共用形状规则，撞名口径更严：同名**文件**、同名**显式文件夹**、
+  // 以及「由文件路径隐含出来的目录」都算撞 —— 否则树上会出现两个同名节点。
+  // opts: { dir, kind: 'file'|'folder', files, folders }
+  function validateCreateName(rawName, opts) {
+    const o = opts || {};
+    const shape = validateEntryNameShape(rawName);
+    if (!shape.ok) return { ok: false, name: '', path: '', error: shape.error };
+    const path = joinDirName(trimDirPath(o.dir), shape.name);
+    const files = Array.isArray(o.files) ? o.files : [];
+    const folders = Array.isArray(o.folders) ? o.folders : [];
+
+    const takenDirs = new Set();
+    folders.forEach(function (d) { if (d) takenDirs.add(trimDirPath(d)); });
+    files.forEach(function (f) {
+      if (!f || !f.path) return;
+      const parts = String(f.path).split('/');
+      parts.pop();
+      let acc = '';
+      parts.forEach(function (p) {
+        acc = acc ? acc + '/' + p : p;
+        takenDirs.add(acc);
+      });
+    });
+
+    const clash = files.some(function (f) { return f && f.path === path; }) || takenDirs.has(path);
+    if (clash) return { ok: false, name: '', path: '', error: '该目录下已有同名的文件或文件夹' };
+    return { ok: true, name: shape.name, path: path, error: '' };
+  }
+
+  // 菜单条目的统一写法。禁用态**必须留在菜单里**并给出 title 写明原因
+  // （与 §6.4「缩进口宁可显示一个置灰项，也不要让功能消失」同一条道理）。
+  function menuItemHtml(id, label, disabled, title) {
+    const attrTitle = title ? ' title="' + escapeHtml(title).replace(/"/g, '&quot;') + '"' : '';
+    return '<button id="' + id + '" class="context-menu-item"' +
+      (disabled ? ' disabled' : '') + attrTitle + '>' + label + '</button>';
+  }
+
+  // 分组拼接：空组直接省略 → 永远不会出现「两条分隔线相邻」或「开头 / 结尾的孤立分隔线」。
+  function joinMenuGroups(groups) {
+    const used = groups.filter(function (g) { return !!g; });
+    return {
+      html: used.join('<div class="context-menu-sep"></div>'),
+      hasAny: used.length > 0
+    };
   }
 
   // 文档列表右键菜单的 HTML（纯函数，便于脱离浏览器验证结构）。
@@ -7027,25 +7381,44 @@
   //   opts.canCopyPath       复制该文件的工作区相对路径（拿不到 path 时传 false，不渲染而不是渲染后点不动）
   //   opts.canRename         重命名
   //   opts.canRemoveFromList 从列表移除
-  // 顺序：复制 / 重命名 → 分隔线 → 从列表移除 —— 危险项固定放最末并隔开，与正文右键菜单一致。
+  //   opts.canCreate         是否渲染「新建文档 / 新建文件夹」这一组（没打开目录 = false，整组不出现）
+  //   opts.canMove           是否渲染「移动到…」（同上）
+  //   opts.createDenied      渲染但置灰（快照模式：能力不足，不是「没有这个功能」）
+  //   opts.moveDenied        同上，针对「移动到…」
+  //   opts.deniedTitle       置灰原因（写进 title，必须讲清「为什么不能」）
+  // 分组顺序：新建 → 复制/重命名 → 移动到… → 从列表移除（危险项固定最末并隔开）。
   function buildFileMenuHtml(opts) {
     const o = opts || {};
+    const deniedTitle = o.deniedTitle || '';
+    const createHtml = o.canCreate
+      ? menuItemHtml('ctx-new-doc', '📄 新建文档', !!o.createDenied, o.createDenied ? deniedTitle : '') +
+        menuItemHtml('ctx-new-folder', '📁 新建文件夹', !!o.createDenied, o.createDenied ? deniedTitle : '')
+      : '';
     const copyHtml = o.canCopyPath
       ? '<button id="ctx-copy-path" class="context-menu-item">📋 复制文件路径</button>'
       : '';
     const renameHtml = o.canRename
       ? '<button id="ctx-rename" class="context-menu-item">✏️ 重命名</button>'
       : '';
+    const moveHtml = o.canMove
+      ? menuItemHtml('ctx-move', '📦 移动到…', !!o.moveDenied, o.moveDenied ? deniedTitle : '')
+      : '';
     const removeHtml = o.canRemoveFromList
       ? '<button id="ctx-remove" class="context-menu-item ctx-danger">🗑️ 从列表移除</button>'
       : '';
-    const topHtml = copyHtml + renameHtml;
-    return {
-      html: topHtml +
-        (topHtml && removeHtml ? '<div class="context-menu-sep"></div>' : '') +
-        removeHtml,
-      hasAny: !!(topHtml || removeHtml)
-    };
+    return joinMenuGroups([createHtml, copyHtml + renameHtml, moveHtml, removeHtml]);
+  }
+
+  // 目录项的右键菜单：只有「在这个目录下新建」与「把这个目录里的文件移走」——
+  // 目录本身不支持重命名 / 从列表移除（那是 v1.1.39 之后的事），所以那几组恒空。
+  function buildFolderMenuHtml(opts) {
+    const o = opts || {};
+    const deniedTitle = o.deniedTitle || '';
+    const createHtml = o.canCreate
+      ? menuItemHtml('ctx-new-doc', '📄 新建文档', !!o.createDenied, o.createDenied ? deniedTitle : '') +
+        menuItemHtml('ctx-new-folder', '📁 新建文件夹', !!o.createDenied, o.createDenied ? deniedTitle : '')
+      : '';
+    return joinMenuGroups([createHtml]);
   }
 
   // 重命名弹层（替代 window.prompt）。结构与 showCodeLangPicker 一致：
@@ -7053,18 +7426,27 @@
   // 取消语义是 callback(null) 之外什么都不做 —— 和原生 prompt 的「取消」一致。
   // Esc 在 document 捕获阶段收口并 stopPropagation：一次 Esc 只关最上面这一层
   // （抽屉 / 灯箱 / 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。
-  let renameDialogOpen = false;
+  // 名字保留 isRenameOpen（既有调用点的契约），语义已扩成「任意输入弹层是否打开」：
+  // 重命名 / 新建文档 / 新建文件夹 / 移动到… 共用同一层。
+  let promptDialogOpen = false;
 
   // 注意保持「多行写法」：tools/scope_check.js 靠「缩进相同的单独一行 }」闭合函数区间，
   // 写成单行 `function foo() { … }` 会让它的区间一直吞到下一个 `  }`，
   // 把后面几个顶层函数误判成「嵌套在它内部」。
   function isRenameOpen() {
-    return renameDialogOpen;
+    return promptDialogOpen;
   }
 
-  function showRenameDialog(item, onConfirm) {
-    if (!item) return null;
-    if (renameDialogOpen) return null;   // 同时只允许一层，避免两个弹层叠在一起抢 Esc
+  // 弹层骨架（重命名 / 新建 / 移动到… 三处共用）：mask + panel + header/body/footer，
+  // role="dialog" / aria-modal。关闭逻辑只写这一份 —— Esc / ✕ / 取消 / 点遮罩空白处。
+  //
+  // Esc 挂在 document **捕获阶段**并 stopPropagation：一次 Esc 只关最上面这一层
+  // （抽屉 / 灯箱 / 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。
+  // 同一时刻只允许一层（已开着直接返回 null），避免两个弹层叠在一起抢 Esc。
+  // 返回 { mask, body, hint, okBtn, cancelBtn, close }；cfg.onClose(value) 只在确认时收到值。
+  function buildDialogShell(cfg) {
+    const c = cfg || {};
+    if (promptDialogOpen) return null;
 
     const mask = document.createElement('div');
     mask.className = 'rename-mask';
@@ -7073,13 +7455,13 @@
     panel.className = 'rename-panel';
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-modal', 'true');
-    panel.setAttribute('aria-label', '重命名文件');
+    panel.setAttribute('aria-label', c.label || '对话框');
 
     const header = document.createElement('div');
     header.className = 'rename-header';
     const title = document.createElement('h2');
     title.className = 'rename-title';
-    title.textContent = '重命名文件';
+    title.textContent = c.title || '';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'rename-close';
@@ -7090,24 +7472,11 @@
 
     const body = document.createElement('div');
     body.className = 'rename-body';
-    const label = document.createElement('label');
-    label.className = 'rename-label';
-    label.setAttribute('for', 'rename-input');
-    label.textContent = '新文件名';
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.id = 'rename-input';
-    input.className = 'rename-input';
-    input.value = item.name || '';
-    input.setAttribute('autocomplete', 'off');
-    input.setAttribute('spellcheck', 'false');
-    body.appendChild(label);
-    body.appendChild(input);
 
     const footer = document.createElement('div');
     footer.className = 'rename-footer';
-    // 提示行同时承担「校验错误」与「这次会改什么」：错误时是红字原因，
-    // 合法时说明「会同时改磁盘名」还是「只改列表名」—— 后者是能力边界，必须提前讲清。
+    // 提示行同时承担「校验错误」与「这次会发生什么」：错误时是红字原因，
+    // 合法时说明会改磁盘还是只改列表 —— 能力边界必须提前讲清（§6.14）。
     const hint = document.createElement('div');
     hint.className = 'rename-hint';
     const cancelBtn = document.createElement('button');
@@ -7117,7 +7486,7 @@
     const okBtn = document.createElement('button');
     okBtn.type = 'button';
     okBtn.className = 'btn btn-primary rename-ok';
-    okBtn.textContent = '重命名';
+    okBtn.textContent = c.okLabel || '确定';
     footer.appendChild(hint);
     footer.appendChild(cancelBtn);
     footer.appendChild(okBtn);
@@ -7127,40 +7496,19 @@
     panel.appendChild(footer);
     mask.appendChild(panel);
 
-    renameDialogOpen = true;
+    promptDialogOpen = true;
 
     let done = false;
     function close(value) {
       if (done) return;
       done = true;
-      renameDialogOpen = false;
+      promptDialogOpen = false;
       document.removeEventListener('keydown', onDocKey, true);
       if (mask.parentNode) mask.parentNode.removeChild(mask);
-      if (value && typeof onConfirm === 'function') onConfirm(value);
+      // 只有确认（非 null）才回调：'' 是合法值（移动到根目录），不能当成「取消」
+      if (value != null && typeof c.onClose === 'function') c.onClose(value);
     }
 
-    function sync() {
-      const res = validateRenameName(input.value, item, state.files);
-      okBtn.disabled = !res.ok;
-      if (res.ok) {
-        hint.textContent = state.dirReadOnly
-          ? '快照模式：只会改列表名，磁盘文件名不变'
-          : '将同时修改磁盘上的文件名（内容逐字节不变）';
-      } else {
-        hint.textContent = res.error;
-      }
-      hint.classList.toggle('is-error', !res.ok);
-      return res;
-    }
-
-    function submit() {
-      const res = sync();
-      if (!res.ok) return;
-      close(res.name);
-    }
-
-    // Esc 兜底挂在 document 捕获阶段：焦点落在输入框 / 按钮上都关得掉，
-    // 并阻止抽屉、灯箱、正文菜单那些 document 冒泡处理器连带响应。
     function onDocKey(e) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -7169,17 +7517,74 @@
       }
     }
 
-    input.addEventListener('input', sync);
-    input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); submit(); }
-    });
-    okBtn.addEventListener('click', submit);
     cancelBtn.addEventListener('click', function () { close(null); });
     closeBtn.addEventListener('click', function () { close(null); });
     mask.addEventListener('click', function (e) { if (e.target === mask) close(null); });
     document.addEventListener('keydown', onDocKey, true);
-
     document.body.appendChild(mask);
+
+    return { mask: mask, body: body, hint: hint, okBtn: okBtn, cancelBtn: cancelBtn, close: close };
+  }
+
+  // 单行输入弹层。opts:
+  //   title / label / okLabel / value / placeholder / emptyHint / hint / dialogLabel
+  //   validate(raw) → { ok, name, error }   合法时才允许确认
+  // onConfirm(name) 只在确认且合法时调用；取消什么都不做（与原生 prompt 一致）。
+  function showPromptDialog(opts, onConfirm) {
+    const o = opts || {};
+    const shell = buildDialogShell({
+      label: o.dialogLabel || o.title || '输入',
+      title: o.title || '',
+      okLabel: o.okLabel || '确定',
+      onClose: function (value) {
+        if (typeof onConfirm === 'function') onConfirm(value);
+      }
+    });
+    if (!shell) return null;
+
+    const label = document.createElement('label');
+    label.className = 'rename-label';
+    label.setAttribute('for', 'rename-input');
+    label.textContent = o.label || '名称';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'rename-input';
+    input.className = 'rename-input';
+    input.value = o.value == null ? '' : String(o.value);
+    if (o.placeholder) input.setAttribute('placeholder', o.placeholder);
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    shell.body.appendChild(label);
+    shell.body.appendChild(input);
+
+    function sync() {
+      const raw = String(input.value == null ? '' : input.value);
+      const res = typeof o.validate === 'function' ? o.validate(raw) : { ok: true, name: raw, error: '' };
+      shell.okBtn.disabled = !res.ok;
+      const blank = !raw.replace(/^\s+|\s+$/g, '');
+      if (!res.ok && blank && o.emptyHint) {
+        // 刚打开就空着不算「错误」：别一上来就红字，先说清这里要填什么
+        shell.hint.textContent = o.emptyHint;
+        shell.hint.classList.remove('is-error');
+      } else {
+        shell.hint.textContent = res.ok ? (o.hint || '') : res.error;
+        shell.hint.classList.toggle('is-error', !res.ok);
+      }
+      return res;
+    }
+
+    function submit() {
+      const res = sync();
+      if (!res.ok) return;
+      shell.close(res.name);
+    }
+
+    input.addEventListener('input', sync);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    });
+    shell.okBtn.addEventListener('click', submit);
+
     sync();   // 初始态：名字没改 → 确认按钮置灰并说明原因
     try {
       input.focus({ preventScroll: true });
@@ -7187,7 +7592,115 @@
       input.focus();
     }
     if (typeof input.select === 'function') input.select();
-    return mask;
+    return shell.mask;
+  }
+
+  // 重命名：薄壳，只把「校验函数 / 文案」喂给 showPromptDialog（校验口径只有一处）。
+  function showRenameDialog(item, onConfirm) {
+    if (!item) return null;
+    return showPromptDialog({
+      dialogLabel: '重命名文件',
+      title: '重命名文件',
+      label: '新文件名',
+      okLabel: '重命名',
+      value: item.name || '',
+      hint: state.dirReadOnly
+        ? '快照模式：只会改列表名，磁盘文件名不变'
+        : '将同时修改磁盘上的文件名（内容逐字节不变）',
+      validate: function (raw) { return validateRenameName(raw, item, state.files); }
+    }, onConfirm);
+  }
+
+  // 新建文档 / 新建文件夹（kind: 'file' | 'folder'）—— 目标目录在标题与提示里点明，
+  // 否则用户分不清「新建到哪一层」（右键目录项与右键空白处走的是同一个弹层）。
+  function showCreateDialog(kind, dir, onConfirm) {
+    const isFolder = kind === 'folder';
+    const targetDir = trimDirPath(dir);
+    const dirLabel = targetDir || '根目录';
+    return showPromptDialog({
+      dialogLabel: isFolder ? '新建文件夹' : '新建文档',
+      title: (isFolder ? '新建文件夹' : '新建文档') + '：' + dirLabel,
+      label: isFolder ? '文件夹名' : '文件名',
+      okLabel: '创建',
+      value: '',
+      placeholder: isFolder ? '例如 notes' : '例如 备忘.md',
+      emptyHint: '输入名字后即可创建（会真正写入磁盘）',
+      hint: '将在「' + dirLabel + '」下创建',
+      validate: function (raw) {
+        return validateCreateName(raw, {
+          dir: targetDir,
+          kind: kind,
+          files: state.files,
+          folders: state.folders
+        });
+      }
+    }, onConfirm);
+  }
+
+  // 移动到…：目标目录用下拉选（不另开一层选择器）。
+  // 候选 = 根目录 + 所有已知目录，**排除文件当前所在目录**（移到原地是无意义操作）。
+  function showMoveDialog(item, onConfirm) {
+    if (!item) return null;
+    const fromDir = parentDirOf(item.path);
+    const candidates = [''].concat(listWorkspaceDirs()).filter(function (d) {
+      return trimDirPath(d) !== fromDir;
+    });
+    const shell = buildDialogShell({
+      label: '移动文件',
+      title: '移动「' + (item.name || '') + '」',
+      okLabel: '移动',
+      onClose: function (value) {
+        if (typeof onConfirm === 'function') onConfirm(value);
+      }
+    });
+    if (!shell) return null;
+
+    const label = document.createElement('label');
+    label.className = 'rename-label';
+    label.setAttribute('for', 'move-target');
+    label.textContent = '目标目录';
+    const select = document.createElement('select');
+    select.id = 'move-target';
+    select.className = 'rename-input';
+    candidates.forEach(function (d) {
+      const opt = document.createElement('option');
+      opt.value = d;
+      opt.textContent = d || '根目录';
+      select.appendChild(opt);
+    });
+    shell.body.appendChild(label);
+    shell.body.appendChild(select);
+
+    function sync() {
+      const target = String(select.value == null ? '' : select.value);
+      const blocked = state.dirReadOnly || candidates.length === 0 || target === fromDir;
+      shell.okBtn.disabled = blocked;
+      if (state.dirReadOnly) {
+        shell.hint.textContent = '快照模式无法移动：请用「打开文件夹」重新授权';
+      } else if (!candidates.length) {
+        shell.hint.textContent = '没有其它目录可以移动';
+      } else {
+        shell.hint.textContent = '将移动到「' + (target || '根目录') + '」（内容逐字节不变）';
+      }
+      shell.hint.classList.toggle('is-error', blocked);
+      return { ok: !blocked, target: target };
+    }
+
+    function submit() {
+      const res = sync();
+      if (!res.ok) return;
+      shell.close(res.target);
+    }
+
+    select.addEventListener('change', sync);
+    shell.okBtn.addEventListener('click', submit);
+    sync();
+    try {
+      select.focus({ preventScroll: true });
+    } catch (e) {
+      select.focus();
+    }
+    return shell.mask;
   }
 
   // ---------- 文件夹拖拽 ----------
@@ -7291,12 +7804,17 @@
   }
 
   async function buildFolderSnapshot(items) {
-    const snapshot = { files: [], images: [], savedAt: Date.now() };
+    const snapshot = { files: [], images: [], dirs: [], savedAt: Date.now() };
     let total = 0;
     for (let i = 0; i < items.length &&
          snapshot.files.length + snapshot.images.length < SNAPSHOT_MAX_FILES; i++) {
       if (total >= SNAPSHOT_MAX_TOTAL_BYTES) break;
       const item = items[i];
+      // 目录只存路径（没有内容可读），让缓存快照也能显示空目录
+      if (item.dir) {
+        snapshot.dirs.push({ path: item.path, name: item.name });
+        continue;
+      }
       try {
         if (isSupportedFile(item.name)) {
           const text = await readFileText(item.file);
@@ -7379,6 +7897,10 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    // 空目录（v1.1.39）：快照里显式存了路径，文件路径反推不出来
+    state.folders = (snapshot.dirs || []).map(function (d) {
+      return trimDirPath(d && d.path ? d.path : d);
+    }).filter(Boolean);
     renderTree();
     if (files.length > 0) {
       resetToWelcome(); // 不自动打开第一篇，回到欢迎界面由用户点击
@@ -7427,6 +7949,10 @@
         const file = await handle.getFile();
         out.push({ path: path, name: name, file: file });
       } else if (handle.kind === 'directory') {
+        // 目录自身也记一条（dir: true，没有 file）：**空目录只能从这里来** ——
+        // 文件树是拿文件路径反推的，一个里面没有任何可打开文件的目录反推不出来，
+        // 「新建文件夹」之后重载一次目录就消失（v1.1.39）。消费方按 item.dir 分流。
+        out.push({ path: path, name: name, dir: true });
         const children = await listFilesFromDirectoryHandle(handle, path);
         out.push.apply(out, children);
       }
@@ -7679,7 +8205,14 @@
     resetImageMap();
     const files = [];
     const imageMap = {};
+    const dirs = [];
     wrapped.forEach(function (item) {
+      // 目录条目（dir: true）：只用来补出空目录，别让它被当成「名字像 .md 的目录」
+      if (item.dir) {
+        const dirPath = trimDirPath(item.path);
+        if (dirPath) dirs.push(dirPath);
+        return;
+      }
       if (isSupportedFile(item.name)) {
         files.push({ path: item.path, name: item.name, file: item.file });
       } else if (isImageFile(item.name)) {
@@ -7695,6 +8228,7 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    state.folders = dirs;
     state.dirReadOnly = !writable;
     renderTree();
 
@@ -9830,11 +10364,16 @@
 
 
 
-      // 文档列表右键菜单（v1.1.38）：复制文件路径 / 重命名 / 从列表移除
-      var contextTargetPath = null;
+      // 文档列表右键菜单（v1.1.38：复制文件路径 / 重命名 / 从列表移除；
+      // v1.1.39 增：新建文档 / 新建文件夹 / 移动到…）
+      //
+      // 右键目标不再只有「文件」一种：文件 / 目录 / 树空白处各自一组条目。
+      // ctxTarget 存 { kind: 'file' | 'folder' | 'root', path }，条目生成与点击处理都按 kind 分支 ——
+      // 三者共用同一个菜单节点，所以**目标必须先记下来**再用（hideCtxMenu 会清空它）。
+      var ctxTarget = null;
 
       // 菜单节点挂在 body 上（index.html 里只有空壳）：条目按目标动态生成，
-      // 所以「有没有某一项」由 buildFileMenuHtml 的**独立布尔**决定，不复用语义不同的参数（§6.10）。
+      // 所以「有没有某一项」由 buildFileMenuHtml / buildFolderMenuHtml 的**独立布尔**决定（§6.10）。
       var ctxMenu = document.getElementById('context-menu');
       if (ctxMenu && ctxMenu.parentNode !== document.body) {
         document.body.appendChild(ctxMenu);
@@ -9845,23 +10384,59 @@
         // hidden 与 display 同时收：样式表按 [hidden] 兜底，老代码里还有读 style.display 的判断
         ctxMenu.hidden = true;
         ctxMenu.style.display = 'none';
-        contextTargetPath = null;
+        ctxTarget = null;
       }
       hideCtxMenu();
+
+      // 写操作（新建 / 移动）的可用性判据，只写这一处：
+      //   · 打开过目录 → 渲染入口；没有目录句柄（快照模式 / 未授权）→ 渲染但**置灰**，
+      //     并在 title 里写明为什么（宁可显示一个置灰项，也不要让功能凭空消失，§6.4 同款道理）；
+      //   · 一次都没打开过目录 → 整组不渲染（点了也没地方落）。
+      function writeMenuState() {
+        var opened = !!(state.dirHandle || state.dirReadOnly);
+        var denied = !state.dirHandle;
+        return {
+          render: opened,
+          denied: denied,
+          title: denied
+            ? '快照模式只读：浏览器不允许脚本重写用户选过的目录，请用「打开文件夹」重新授权'
+            : ''
+        };
+      }
+
+      // 按目标生成菜单内容。返回 null 表示「这个目标没有可用条目」。
+      function buildMenuForTarget(target) {
+        var w = writeMenuState();
+        if (target && target.kind === 'file') {
+          var item = state.files.find(function (f) { return f.path === target.path; });
+          if (!item) return null;
+          return buildFileMenuHtml({
+            canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
+            canRename: true,
+            canRemoveFromList: true,
+            canCreate: w.render,
+            canMove: w.render,
+            createDenied: w.denied,
+            moveDenied: w.denied,
+            deniedTitle: w.title
+          });
+        }
+        // 目录项与树空白处：只有「在这个目录下新建」这一组
+        return buildFolderMenuHtml({
+          canCreate: w.render,
+          createDenied: w.denied,
+          deniedTitle: w.title
+        });
+      }
 
       // 摆放：内容填好、节点挂进 body 之后再按**实测高度**夹进视口（§6.9）。
       // 不要回到 `left: Math.min(x, innerWidth - 180)` / `top: Math.min(y, innerHeight - 100)` 那种常数估算 ——
       // 菜单加了分组与危险项后变高，靠窗口下沿右键时最后一项会被裁掉。
-      function showCtxMenu(x, y) {
+      function showCtxMenu(x, y, target) {
         if (!ctxMenu) return;
-        var item = state.files.find(function (f) { return f.path === contextTargetPath; });
-        if (!item) return;
-        var built = buildFileMenuHtml({
-          canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
-          canRename: true,
-          canRemoveFromList: true
-        });
-        if (!built.hasAny) return;
+        var built = buildMenuForTarget(target);
+        if (!built || !built.hasAny) return;
+        ctxTarget = target;
         ctxMenu.innerHTML = built.html;
         ctxMenu.style.left = x + 'px';   // 先落初始位，紧接着由 clampMenuIntoViewport 校正
         ctxMenu.style.top = y + 'px';
@@ -9870,44 +10445,105 @@
         clampMenuIntoViewport(ctxMenu, x, y);
       }
 
-      document.getElementById('file-tree').addEventListener('contextmenu', function (e) {
-        var fileItem = e.target.closest('.file-item');
-        if (!fileItem) return;
-        e.preventDefault();
-        e.stopPropagation();
-        contextTargetPath = fileItem.getAttribute('data-path');
-        setTimeout(function () { showCtxMenu(e.clientX, e.clientY); }, 0);
-      });
+      var fileTreeEl = document.getElementById('file-tree');
+      if (fileTreeEl) {
+        fileTreeEl.addEventListener('contextmenu', function (e) {
+          // 目录行优先：右键目录项 = 在这个目录下新建（folder-label 不是 file-item 的子节点，
+          // 所以两者互斥，不需要额外判断包含关系）。
+          var folderLabel = e.target.closest('.folder-label');
+          var fileItem = folderLabel ? null : e.target.closest('.file-item');
+          var target;
+          if (folderLabel) {
+            target = { kind: 'folder', path: folderLabel.getAttribute('data-folder-path') || '' };
+          } else if (fileItem) {
+            var targetPath = fileItem.getAttribute('data-path');
+            if (!targetPath) return;
+            target = { kind: 'file', path: targetPath };
+          } else {
+            target = { kind: 'root', path: '' };   // 树空白处：在根目录下新建
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          var x = e.clientX;
+          var y = e.clientY;
+          setTimeout(function () { showCtxMenu(x, y, target); }, 0);
+        });
+      }
+
+      // 标题栏「＋」：与树空白处右键同一个菜单，只是用按钮矩形定位（看起来像按钮的下拉菜单）。
+      // 目标目录取「当前文档所在目录」，没打开文档时就是根目录 —— 比恒定根目录更符合直觉。
+      var newEntryBtn = document.getElementById('btn-new-entry');
+      if (newEntryBtn) {
+        newEntryBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (!state.dirHandle && !state.dirReadOnly) {
+            toast('请先打开文件夹，再新建文档或文件夹');
+            return;
+          }
+          var rect = newEntryBtn.getBoundingClientRect();
+          showCtxMenu(rect.left, rect.bottom + 4, {
+            kind: 'root',
+            path: parentDirOf(state.currentPath || '')
+          });
+        });
+      }
 
       if (ctxMenu) {
         ctxMenu.addEventListener('click', function (e) {
-          var copyBtn = e.target.closest('#ctx-copy-path');
-          var renameBtn = e.target.closest('#ctx-rename');
-          var removeBtn = e.target.closest('#ctx-remove');
-          if (!copyBtn && !renameBtn && !removeBtn) return;
-
-          // 先取走目标再隐藏：hideCtxMenu() 会把 contextTargetPath 清空
-          var targetPath = contextTargetPath;
+          var btn = e.target.closest('.context-menu-item');
+          if (!btn || btn.disabled) return;
+          var id = btn.id;
+          // 先取走目标再隐藏：hideCtxMenu() 会把 ctxTarget 清空
+          var target = ctxTarget || { kind: 'root', path: '' };
           hideCtxMenu();
-          if (!targetPath) return;
-          var item = state.files.find(function (f) { return f.path === targetPath; });
+
+          if (id === 'ctx-new-doc' || id === 'ctx-new-folder') {
+            var kind = id === 'ctx-new-doc' ? 'file' : 'folder';
+            // 右键文件时新建到「该文件所在目录」，右键目录时新建到该目录下
+            var dir = target.kind === 'file' ? parentDirOf(target.path) : trimDirPath(target.path || '');
+            showCreateDialog(kind, dir, function (name) {
+              if (!name) return;
+              createNewEntry(dir, name, kind).catch(function (err) {
+                console.error('[Markdown Viewer] 新建失败', err);
+                toast('新建失败：' + (err && err.message ? err.message : '未知错误'));
+              });
+            });
+            return;
+          }
+
+          if (id === 'ctx-move') {
+            var moveItem = state.files.find(function (f) { return f.path === target.path; });
+            if (!moveItem) return;
+            showMoveDialog(moveItem, function (toDir) {
+              if (toDir == null) return;
+              moveFile(moveItem.path, toDir).catch(function (err) {
+                console.error('[Markdown Viewer] 移动失败', err);
+                toast('移动失败：' + (err && err.message ? err.message : '未知错误'));
+              });
+            });
+            return;
+          }
+
+          // 剩下三项只对「文件」有意义
+          if (target.kind !== 'file') return;
+          var item = state.files.find(function (f) { return f.path === target.path; });
           if (!item) return;
 
-          if (copyBtn) {
+          if (id === 'ctx-copy-path') {
             // 复制**工作区相对路径**：File System Access API 拿不到磁盘绝对路径，
             // 所以菜单文案也不能写「绝对路径」，否则等于承诺一件做不到的事。
             copyTextToClipboard(item.path);
-          } else if (renameBtn) {
+          } else if (id === 'ctx-rename') {
             // 重命名走页面内弹层：输入即校验、能力边界（快照模式只改列表名）在弹层里就讲清，
             // 真改磁盘的逻辑在 renameFile（src/24-core-files.js）。
             showRenameDialog(item, function (newName) {
               if (newName) renameFile(item.path, newName);
             });
-          } else if (removeBtn) {
-            var idx = state.files.findIndex(function (f) { return f.path === targetPath; });
+          } else if (id === 'ctx-remove') {
+            var idx = state.files.findIndex(function (f) { return f.path === target.path; });
             if (idx < 0) return;
             var removed = state.files.splice(idx, 1)[0];
-            if (state.currentPath === targetPath) {
+            if (state.currentPath === target.path) {
               state.currentPath = null;
               document.getElementById('markdown-body').innerHTML = '';
               document.getElementById('welcome').style.display = '';
@@ -9928,7 +10564,7 @@
 
       document.addEventListener('keydown', function (e) {
         if (e.key !== 'Escape') return;
-        // 重命名弹层自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
+        // 输入弹层（重命名 / 新建 / 移动到…）自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
         if (isRenameOpen()) return;
         hideCtxMenu();
       });
@@ -10937,7 +11573,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.38)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.39)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

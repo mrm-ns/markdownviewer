@@ -77,6 +77,10 @@
     toolbarCollapsed: false,
     // 目录展开态：现在会持久化到 localStorage（刷新后仍保持展开）
     expandedFolders: new Set(), // 文件树中已展开的目录路径（默认收起）
+    // 显式新建的空目录（v1.1.39）：路径**不带**结尾斜杠（根目录用 ''）。
+    // 文件树是由 state.files 的路径反推出来的，空目录不出现在任何文件路径里 ——
+    // 没有这个数组，「新建文件夹」之后树上什么也看不到（§6.26：列表与磁盘要么都变、要么都不变）。
+    folders: [],
     // 阅读现场（v1.1.25）：lastPath = 上次读到的文档；scrollByPath = 每篇文档的滚动位置。
     // 两者都存在 localStorage（见 24-core-files.js 的 loadReadingState / saveReadingState），
     // 启动时先恢复目录、再恢复文档与滚动位置。

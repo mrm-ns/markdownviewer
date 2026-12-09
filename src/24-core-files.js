@@ -35,6 +35,9 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    // webkitdirectory 模式拿不到目录条目（浏览器只给文件），所以重建索引时清空空目录缓存，
+    // 免得把上一次目录里的空文件夹挂到这一个目录上（v1.1.39）
+    state.folders = [];
     renderTree();
     if (files.length > 0) {
       if (autoOpen) {
@@ -136,8 +139,21 @@
     toast('已打开：' + item.name);
   }
 
-  function buildTree(files) {
+  // extraFolders（v1.1.39）：显式新建的空目录。文件树是从文件路径反推的，
+  // 空目录不在任何文件路径里 → 不把 state.folders 铺进来就永远看不到它。
+  function buildTree(files, extraFolders) {
     const root = { name: '', children: new Map(), files: [] };
+    // 先建目录节点（空目录也要有），再塞文件；节点 name 取最后一段。
+    (extraFolders || []).forEach(function (dirPath) {
+      const parts = String(dirPath || '').split(/[\\/]/).filter(Boolean);
+      let node = root;
+      parts.forEach(function (part) {
+        if (!node.children.has(part)) {
+          node.children.set(part, { name: part, children: new Map(), files: [] });
+        }
+        node = node.children.get(part);
+      });
+    });
     files.forEach(function (item) {
       const parts = item.path.split(/[\\/]/);
       const fileName = parts.pop();
@@ -162,7 +178,14 @@
 
     const files = [];
     const imageMap = {};
+    const dirs = [];
     wrapped.forEach(function (item) {
+      // 目录条目（dir: true，来自 listFilesFromDirectoryHandle）：只用来补出空目录
+      if (item.dir) {
+        const dirPath = trimDirPath(item.path);
+        if (dirPath) dirs.push(dirPath);
+        return;
+      }
       if (isSupportedFile(item.name)) {
         files.push({ path: item.path, name: item.name, file: item.file });
       } else if (isImageFile(item.name)) {
@@ -178,6 +201,7 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    state.folders = dirs;
     renderTree();
     if (files.length > 0) {
       if (autoOpen) {
@@ -221,17 +245,8 @@
       return { ok: false, reason: 'no-dir' };
     }
     // 写权限先问再做：不要「写了一半才发现没权限」，那时磁盘上已经躺着半成品。
-    try {
-      if (typeof parentHandle.queryPermission === 'function') {
-        let perm = await parentHandle.queryPermission({ mode: 'readwrite' });
-        if (perm !== 'granted' && typeof parentHandle.requestPermission === 'function') {
-          perm = await parentHandle.requestPermission({ mode: 'readwrite' });
-        }
-        if (perm !== 'granted') return { ok: false, reason: 'no-permission' };
-      }
-    } catch (e) {
-      return { ok: false, reason: 'no-permission' };
-    }
+    const perm = await ensureWritePermission(parentHandle);
+    if (!perm.ok) return perm;
 
     let created = false;
     try {
@@ -362,6 +377,260 @@
     return true;
   }
 
+  // ---------- 笔记库写操作：新建 / 移动（v1.1.39） ----------
+
+  // 写盘权限的唯一判据（§6.11：句柄是「真正改磁盘」的增强路径，快照是兜底路径）。
+  // 与 renameEntryOnDisk 原来是同一段内联代码，抽出来给新建 / 移动共用 —— 三处各写一份必然走偏。
+  async function ensureWritePermission(handle) {
+    if (!handle) return { ok: false, reason: 'no-handle' };
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        let perm = await handle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted' && typeof handle.requestPermission === 'function') {
+          perm = await handle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm !== 'granted') return { ok: false, reason: 'no-permission' };
+      }
+    } catch (e) {
+      return { ok: false, reason: 'no-permission' };
+    }
+    return { ok: true, reason: '' };
+  }
+
+  // 磁盘失败原因 → 中文。只在这里翻译一次，调用处一律 toast('…失败：' + describeDiskReason(reason))。
+  function describeDiskReason(reason) {
+    const r = String(reason || '');
+    if (r === 'no-handle') return '当前没有目录句柄（快照模式或未打开目录）';
+    if (r === 'no-permission') return '目录写入权限未授予';
+    if (r === 'no-dir') return '目录在磁盘上不存在';
+    if (r === 'no-target-dir') return '目标目录不可用';
+    if (r === 'same-dir') return '已经在该目录下';
+    if (r === 'exists') return '目标目录下已有同名文件';
+    if (r === 'no-source') return '源文件在磁盘上不存在';
+    if (r.indexOf('error:') === 0) return '写入失败：' + r.slice(6);
+    return r || '未知原因';
+  }
+
+  // 新建空文档 / 空目录。kind: 'file' | 'folder'
+  // 顺序：先建 → 再写 → 失败清半成品（与 renameEntryOnDisk 同一套纪律）。
+  async function createEntryOnDisk(rootHandle, dir, name, kind) {
+    if (!rootHandle) return { ok: false, reason: 'no-handle' };
+    let parentHandle;
+    try {
+      parentHandle = await getDirectoryHandleByPath(rootHandle, dir);
+    } catch (e) {
+      return { ok: false, reason: 'no-dir' };
+    }
+    const perm = await ensureWritePermission(parentHandle);
+    if (!perm.ok) return perm;
+
+    let created = false;
+    try {
+      if (kind === 'folder') {
+        await parentHandle.getDirectoryHandle(name, { create: true });
+        return { ok: true, reason: '' };
+      }
+      const handle = await parentHandle.getFileHandle(name, { create: true });
+      created = true;
+      // 空文档也要**真的在磁盘上落一个 0 字节文件**：只往列表里加的话，
+      // 写回内容时 getFileHandle(name)（不带 create）会 NotFoundError，刷新一次文档就没了。
+      // 列表节点是先加、失败再回滚的，所以不会留下「磁盘上有、列表里没有」的孤儿文件。
+      const writable = await handle.createWritable();
+      await writable.write('');
+      await writable.close();
+      return { ok: true, reason: '' };
+    } catch (e) {
+      if (created) {
+        try { await parentHandle.removeEntry(name); } catch (e2) { /* 清理失败不影响主判断 */ }
+      }
+      return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  // 移动 = 复制到目标 + 删源。**不要**改用 FileSystemFileHandle.move()：
+  // 那个方法在 Chromium 里只为 OPFS 实现，用户选中的普通目录句柄恒没有它（§6.26 已踩过）。
+  // 三种不可继续的情况一律在「建任何东西之前」判掉：同目录、目标目录不可用、目标同名。
+  async function moveEntryOnDisk(rootHandle, fromDir, name, toDir) {
+    if (!rootHandle) return { ok: false, reason: 'no-handle' };
+    if (trimDirPath(fromDir) === trimDirPath(toDir)) return { ok: false, reason: 'same-dir' };
+    let srcHandle;
+    let dstDirHandle;
+    try {
+      srcHandle = await getDirectoryHandleByPath(rootHandle, fromDir);
+    } catch (e) {
+      return { ok: false, reason: 'no-dir' };
+    }
+    try {
+      dstDirHandle = await getDirectoryHandleByPath(rootHandle, toDir);
+    } catch (e) {
+      return { ok: false, reason: 'no-target-dir' };
+    }
+    const permSrc = await ensureWritePermission(srcHandle);
+    if (!permSrc.ok) return permSrc;
+    const permDst = await ensureWritePermission(dstDirHandle);
+    if (!permDst.ok) return permDst;
+
+    let created = false;
+    try {
+      // 目标同名必须先判：`getFileHandle(name, {create:true})` 会**静默覆盖**目标文件，
+      // 那是数据丢失，比「移动失败」严重得多。不带 create 抛 NotFoundError 才说明「没有」。
+      let exists = true;
+      try {
+        await dstDirHandle.getFileHandle(name);
+      } catch (e) {
+        exists = false;
+      }
+      if (exists) return { ok: false, reason: 'exists' };
+
+      const srcFile = await (await srcHandle.getFileHandle(name)).getFile();
+      // **按二进制读**（arrayBuffer），不要 text()：移动不该改字节（GBK / BOM / 二进制）。
+      const data = await srcFile.arrayBuffer();
+      const dstHandle = await dstDirHandle.getFileHandle(name, { create: true });
+      created = true;
+      const writable = await dstHandle.createWritable();
+      await writable.write(data);
+      await writable.close();
+      await srcHandle.removeEntry(name);   // 新文件确实写完之后才删源
+      return { ok: true, reason: '' };
+    } catch (e) {
+      if (created) {
+        try { await dstDirHandle.removeEntry(name); } catch (e2) { /* 清理失败不影响主判断 */ }
+      }
+      return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  function sortWorkspaceFiles() {
+    state.files.sort(function (a, b) {
+      return a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+
+  // 「移动到…」的目标候选：所有文件的父目录 ∪ 显式空目录，按中文/数字排序。
+  // 根目录（''）**不在**返回值里 —— 调用方自己加上（根是「取消/原地」之外的第一个选项）。
+  function listWorkspaceDirs() {
+    const set = new Set();
+    (state.files || []).forEach(function (f) {
+      set.add(parentDirOf(f.path));
+    });
+    (state.folders || []).forEach(function (d) {
+      set.add(trimDirPath(d));
+    });
+    const dirs = [];
+    set.forEach(function (d) { if (d) dirs.push(d); });
+    dirs.sort(function (a, b) {
+      return a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
+    });
+    return dirs;
+  }
+
+  // 新建文档 / 文件夹：**先进列表、后写磁盘**，写失败按 path 精确回滚。
+  // 反过来（先写磁盘）会让「列表里没有、磁盘上有」的孤儿文件留在用户目录里 —— 极难发现。
+  async function createNewEntry(dir, name, kind) {
+    const targetDir = trimDirPath(dir);
+    const isFolder = kind === 'folder';
+    const check = validateCreateName(name, {
+      dir: targetDir,
+      kind: kind,
+      files: state.files,
+      folders: state.folders
+    });
+    if (!check.ok) { toast(check.error); return false; }
+
+    // 快照模式 / 没有句柄：浏览器**不允许**脚本重读用户选过的目录（§6.14），写盘不可能。
+    // 如实告知并引导重新授权；绝不只往内存快照里塞一个条目假装成功。
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法新建：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+
+    const newPath = check.path;
+    let item = null;
+    if (isFolder) {
+      state.folders.push(newPath);
+    } else {
+      item = {
+        path: newPath,
+        name: check.name,
+        file: new File([''], check.name, { type: isMarkdownFile(check.name) ? 'text/markdown' : 'text/plain' })
+      };
+      state.files.push(item);
+      sortWorkspaceFiles();
+    }
+    // 目标目录（与新文件夹自身）必须展开：否则「新建成功，但树上什么都没变」。
+    if (targetDir) state.expandedFolders.add(targetDir);
+    if (isFolder) state.expandedFolders.add(newPath);
+    saveExpandedFolders();
+    renderTree();
+
+    const res = await createEntryOnDisk(state.dirHandle, targetDir, check.name, kind);
+    if (!res.ok) {
+      // 回滚用 path 精确匹配，不按下标 —— 等待期间列表可能被别的操作改过。
+      if (isFolder) {
+        state.folders = state.folders.filter(function (d) { return d !== newPath; });
+        state.expandedFolders.delete(newPath);
+      } else {
+        state.files = state.files.filter(function (f) { return f.path !== newPath; });
+      }
+      saveExpandedFolders();
+      renderTree();
+      toast('新建失败：' + describeDiskReason(res.reason));
+      return false;
+    }
+
+    if (isFolder) {
+      toast('已新建文件夹：' + check.name);
+      return true;
+    }
+    toast('已新建文档：' + check.name);
+    await openFile(item);
+    return true;
+  }
+
+  // 移动文件到另一个目录：磁盘 + 列表 + 阅读现场 + 「当前文档」四处必须一起动。
+  async function moveFile(path, toDir) {
+    const item = state.files.find(function (f) { return f.path === path; });
+    if (!item) return false;
+    const targetDir = trimDirPath(toDir);
+    const fromDir = parentDirOf(item.path);
+    if (targetDir === fromDir) { toast('已经在该目录下'); return false; }
+
+    // 列表里先判一次重名（能直接看出「树里已经有一个」）；磁盘判据在 moveEntryOnDisk 里
+    // （挡住「树里没索引的同名文件」）。两处都判是刻意的，缺一处就会静默覆盖。
+    const newPath = joinDirName(targetDir, item.name);
+    const clash = (state.files || []).some(function (f) { return f.path === newPath; }) ||
+      (state.folders || []).some(function (d) { return d === newPath; });
+    if (clash) { toast('目标目录下已有同名文件'); return false; }
+
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法移动：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+
+    const res = await moveEntryOnDisk(state.dirHandle, fromDir, item.name, targetDir);
+    if (!res.ok) {
+      // 磁盘没动 → 列表也一动不动（要么都改、要么都不改）
+      toast('移动失败：' + describeDiskReason(res.reason));
+      return false;
+    }
+
+    const wasCurrent = state.currentPath === path;
+    item.path = newPath;
+    migrateReadingStatePath(path, newPath);
+    if (wasCurrent) {
+      state.currentPath = newPath;
+      document.title = item.name + ' - Markdown Viewer';
+    }
+    if (targetDir) state.expandedFolders.add(targetDir);
+    saveExpandedFolders();
+    sortWorkspaceFiles();
+    renderTree();
+    // 当前文档按新路径重绑句柄并重渲染（keepScroll 保住阅读位置）
+    if (wasCurrent) await openFile(item, true);
+    toast('已移动到：' + (targetDir || '根目录'));
+    return true;
+  }
+
 
   function renderTree() {
     const container = document.getElementById('file-tree');
@@ -395,15 +664,19 @@
         })
       : state.files;
 
+    // 搜索时不铺空目录：搜索结果里冒出「没命中的空文件夹」会让人以为它命中了。
+    const extraFolders = state.search ? [] : (state.folders || []);
+    const hasAnyNode = filtered.length > 0 || extraFolders.length > 0;
+
     countEl.textContent = filtered.length ? filtered.length + ' 个文件' : '';
-    if (filtered.length === 0) {
+    if (!hasAnyNode) {
       container.innerHTML = '';
       emptyTip.style.display = '';
       return;
     }
     emptyTip.style.display = 'none';
     expandAncestors(state.currentPath);
-    container.innerHTML = renderNode(buildTree(filtered), '');
+    container.innerHTML = renderNode(buildTree(filtered, extraFolders), '');
   }
 
   // 行片段高亮：从原始行文本切窗口（约 80 字符），再按位置分别转义并包裹 <mark>

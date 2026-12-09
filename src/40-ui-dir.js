@@ -99,12 +99,17 @@
   }
 
   async function buildFolderSnapshot(items) {
-    const snapshot = { files: [], images: [], savedAt: Date.now() };
+    const snapshot = { files: [], images: [], dirs: [], savedAt: Date.now() };
     let total = 0;
     for (let i = 0; i < items.length &&
          snapshot.files.length + snapshot.images.length < SNAPSHOT_MAX_FILES; i++) {
       if (total >= SNAPSHOT_MAX_TOTAL_BYTES) break;
       const item = items[i];
+      // 目录只存路径（没有内容可读），让缓存快照也能显示空目录
+      if (item.dir) {
+        snapshot.dirs.push({ path: item.path, name: item.name });
+        continue;
+      }
       try {
         if (isSupportedFile(item.name)) {
           const text = await readFileText(item.file);
@@ -187,6 +192,10 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    // 空目录（v1.1.39）：快照里显式存了路径，文件路径反推不出来
+    state.folders = (snapshot.dirs || []).map(function (d) {
+      return trimDirPath(d && d.path ? d.path : d);
+    }).filter(Boolean);
     renderTree();
     if (files.length > 0) {
       resetToWelcome(); // 不自动打开第一篇，回到欢迎界面由用户点击
@@ -235,6 +244,10 @@
         const file = await handle.getFile();
         out.push({ path: path, name: name, file: file });
       } else if (handle.kind === 'directory') {
+        // 目录自身也记一条（dir: true，没有 file）：**空目录只能从这里来** ——
+        // 文件树是拿文件路径反推的，一个里面没有任何可打开文件的目录反推不出来，
+        // 「新建文件夹」之后重载一次目录就消失（v1.1.39）。消费方按 item.dir 分流。
+        out.push({ path: path, name: name, dir: true });
         const children = await listFilesFromDirectoryHandle(handle, path);
         out.push.apply(out, children);
       }
@@ -487,7 +500,14 @@
     resetImageMap();
     const files = [];
     const imageMap = {};
+    const dirs = [];
     wrapped.forEach(function (item) {
+      // 目录条目（dir: true）：只用来补出空目录，别让它被当成「名字像 .md 的目录」
+      if (item.dir) {
+        const dirPath = trimDirPath(item.path);
+        if (dirPath) dirs.push(dirPath);
+        return;
+      }
       if (isSupportedFile(item.name)) {
         files.push({ path: item.path, name: item.name, file: item.file });
       } else if (isImageFile(item.name)) {
@@ -503,6 +523,7 @@
     });
     state.files = files;
     state.imageMap = imageMap;
+    state.folders = dirs;
     state.dirReadOnly = !writable;
     renderTree();
 

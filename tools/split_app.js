@@ -286,6 +286,10 @@ function cmdCheckAll() {
   //   - 「删除」误用 hasBlockTarget 判据 → 拆成独立的 canDelete，
   //     否则非 Markdown 文件的「复制 / 编辑」会跟着一起消失（v1.1.0）
   const KNOWN_FIXED = [
+    // v1.1.39：弹层状态变量随骨架抽取消掉「只服务重命名」的旧名
+    /^\s{2}let renameDialogOpen = false;$/,
+    // v1.1.39：缓存快照多存一份空目录（否则快照模式重启后新建的空文件夹消失）
+    /^\s{4}const snapshot = \{ files: \[\], images: \[\], savedAt: Date\.now\(\) \};$/,
     /'top:' \+ Math\.min\(y, window\.innerHeight - 120\) \+ 'px;' \+/,
     /\/\/ 空白处右键（hasBlockTarget=false）没有块可删，不渲染；整份代码文件也不提供/,
     /const deleteHtml = o\.hasBlockTarget/,
@@ -434,6 +438,21 @@ function cmdCheckAll() {
     // showRenameDialog / isRenameOpen / renameEntryOnDisk / migrateReadingStatePath）
     // 都是纯新增，基线里没有它们，不需要登记。
     ['renameFile', 'bindSidebarMenuEvents'],
+    // v1.1.39 笔记库写操作（新建文档 / 新建文件夹 / 移动到…）：
+    //   · buildTree 加了 extraFolders 形参、renderTree 改成把 state.folders 一起传下去；
+    //   · renameEntryOnDisk 里的内联权限块抽成 ensureWritePermission（复用一处，别抄两份）；
+    //   · validateRenameName 的形状规则抽成 validateEntryNameShape，函数体整段换掉；
+    //   · buildFileMenuHtml 换成「分组 + 独立布尔」写法（menuItemHtml / joinMenuGroups）。
+    // 新增的顶层函数（ensureWritePermission / createEntryOnDisk / moveEntryOnDisk /
+    // describeDiskReason / createNewEntry / moveFile / listWorkspaceDirs / sortWorkspaceFiles /
+    // validateEntryNameShape / validateCreateName / menuItemHtml / joinMenuGroups /
+    // buildFolderMenuHtml / showPromptDialog / buildDialogShell / showCreateDialog / showMoveDialog）
+    // 都是纯新增，基线里没有它们，不需要登记。
+    //   · showRenameDialog / isRenameOpen 整段重写 —— 弹层骨架抽成 buildDialogShell（重命名 /
+    //     新建 / 移动到… 三处共用），showRenameDialog 退化成薄壳，isRenameOpen 改为返回
+    //     promptDialogOpen（语义扩成「任意输入弹层是否打开」，调用点契约不变）。
+    ['buildTree', 'renderTree', 'renameEntryOnDisk', 'validateRenameName', 'buildFileMenuHtml',
+     'showRenameDialog', 'isRenameOpen'],
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

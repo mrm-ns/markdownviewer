@@ -1012,11 +1012,16 @@
 
 
 
-      // 文档列表右键菜单（v1.1.38）：复制文件路径 / 重命名 / 从列表移除
-      var contextTargetPath = null;
+      // 文档列表右键菜单（v1.1.38：复制文件路径 / 重命名 / 从列表移除；
+      // v1.1.39 增：新建文档 / 新建文件夹 / 移动到…）
+      //
+      // 右键目标不再只有「文件」一种：文件 / 目录 / 树空白处各自一组条目。
+      // ctxTarget 存 { kind: 'file' | 'folder' | 'root', path }，条目生成与点击处理都按 kind 分支 ——
+      // 三者共用同一个菜单节点，所以**目标必须先记下来**再用（hideCtxMenu 会清空它）。
+      var ctxTarget = null;
 
       // 菜单节点挂在 body 上（index.html 里只有空壳）：条目按目标动态生成，
-      // 所以「有没有某一项」由 buildFileMenuHtml 的**独立布尔**决定，不复用语义不同的参数（§6.10）。
+      // 所以「有没有某一项」由 buildFileMenuHtml / buildFolderMenuHtml 的**独立布尔**决定（§6.10）。
       var ctxMenu = document.getElementById('context-menu');
       if (ctxMenu && ctxMenu.parentNode !== document.body) {
         document.body.appendChild(ctxMenu);
@@ -1027,23 +1032,59 @@
         // hidden 与 display 同时收：样式表按 [hidden] 兜底，老代码里还有读 style.display 的判断
         ctxMenu.hidden = true;
         ctxMenu.style.display = 'none';
-        contextTargetPath = null;
+        ctxTarget = null;
       }
       hideCtxMenu();
+
+      // 写操作（新建 / 移动）的可用性判据，只写这一处：
+      //   · 打开过目录 → 渲染入口；没有目录句柄（快照模式 / 未授权）→ 渲染但**置灰**，
+      //     并在 title 里写明为什么（宁可显示一个置灰项，也不要让功能凭空消失，§6.4 同款道理）；
+      //   · 一次都没打开过目录 → 整组不渲染（点了也没地方落）。
+      function writeMenuState() {
+        var opened = !!(state.dirHandle || state.dirReadOnly);
+        var denied = !state.dirHandle;
+        return {
+          render: opened,
+          denied: denied,
+          title: denied
+            ? '快照模式只读：浏览器不允许脚本重写用户选过的目录，请用「打开文件夹」重新授权'
+            : ''
+        };
+      }
+
+      // 按目标生成菜单内容。返回 null 表示「这个目标没有可用条目」。
+      function buildMenuForTarget(target) {
+        var w = writeMenuState();
+        if (target && target.kind === 'file') {
+          var item = state.files.find(function (f) { return f.path === target.path; });
+          if (!item) return null;
+          return buildFileMenuHtml({
+            canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
+            canRename: true,
+            canRemoveFromList: true,
+            canCreate: w.render,
+            canMove: w.render,
+            createDenied: w.denied,
+            moveDenied: w.denied,
+            deniedTitle: w.title
+          });
+        }
+        // 目录项与树空白处：只有「在这个目录下新建」这一组
+        return buildFolderMenuHtml({
+          canCreate: w.render,
+          createDenied: w.denied,
+          deniedTitle: w.title
+        });
+      }
 
       // 摆放：内容填好、节点挂进 body 之后再按**实测高度**夹进视口（§6.9）。
       // 不要回到 `left: Math.min(x, innerWidth - 180)` / `top: Math.min(y, innerHeight - 100)` 那种常数估算 ——
       // 菜单加了分组与危险项后变高，靠窗口下沿右键时最后一项会被裁掉。
-      function showCtxMenu(x, y) {
+      function showCtxMenu(x, y, target) {
         if (!ctxMenu) return;
-        var item = state.files.find(function (f) { return f.path === contextTargetPath; });
-        if (!item) return;
-        var built = buildFileMenuHtml({
-          canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
-          canRename: true,
-          canRemoveFromList: true
-        });
-        if (!built.hasAny) return;
+        var built = buildMenuForTarget(target);
+        if (!built || !built.hasAny) return;
+        ctxTarget = target;
         ctxMenu.innerHTML = built.html;
         ctxMenu.style.left = x + 'px';   // 先落初始位，紧接着由 clampMenuIntoViewport 校正
         ctxMenu.style.top = y + 'px';
@@ -1052,44 +1093,105 @@
         clampMenuIntoViewport(ctxMenu, x, y);
       }
 
-      document.getElementById('file-tree').addEventListener('contextmenu', function (e) {
-        var fileItem = e.target.closest('.file-item');
-        if (!fileItem) return;
-        e.preventDefault();
-        e.stopPropagation();
-        contextTargetPath = fileItem.getAttribute('data-path');
-        setTimeout(function () { showCtxMenu(e.clientX, e.clientY); }, 0);
-      });
+      var fileTreeEl = document.getElementById('file-tree');
+      if (fileTreeEl) {
+        fileTreeEl.addEventListener('contextmenu', function (e) {
+          // 目录行优先：右键目录项 = 在这个目录下新建（folder-label 不是 file-item 的子节点，
+          // 所以两者互斥，不需要额外判断包含关系）。
+          var folderLabel = e.target.closest('.folder-label');
+          var fileItem = folderLabel ? null : e.target.closest('.file-item');
+          var target;
+          if (folderLabel) {
+            target = { kind: 'folder', path: folderLabel.getAttribute('data-folder-path') || '' };
+          } else if (fileItem) {
+            var targetPath = fileItem.getAttribute('data-path');
+            if (!targetPath) return;
+            target = { kind: 'file', path: targetPath };
+          } else {
+            target = { kind: 'root', path: '' };   // 树空白处：在根目录下新建
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          var x = e.clientX;
+          var y = e.clientY;
+          setTimeout(function () { showCtxMenu(x, y, target); }, 0);
+        });
+      }
+
+      // 标题栏「＋」：与树空白处右键同一个菜单，只是用按钮矩形定位（看起来像按钮的下拉菜单）。
+      // 目标目录取「当前文档所在目录」，没打开文档时就是根目录 —— 比恒定根目录更符合直觉。
+      var newEntryBtn = document.getElementById('btn-new-entry');
+      if (newEntryBtn) {
+        newEntryBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (!state.dirHandle && !state.dirReadOnly) {
+            toast('请先打开文件夹，再新建文档或文件夹');
+            return;
+          }
+          var rect = newEntryBtn.getBoundingClientRect();
+          showCtxMenu(rect.left, rect.bottom + 4, {
+            kind: 'root',
+            path: parentDirOf(state.currentPath || '')
+          });
+        });
+      }
 
       if (ctxMenu) {
         ctxMenu.addEventListener('click', function (e) {
-          var copyBtn = e.target.closest('#ctx-copy-path');
-          var renameBtn = e.target.closest('#ctx-rename');
-          var removeBtn = e.target.closest('#ctx-remove');
-          if (!copyBtn && !renameBtn && !removeBtn) return;
-
-          // 先取走目标再隐藏：hideCtxMenu() 会把 contextTargetPath 清空
-          var targetPath = contextTargetPath;
+          var btn = e.target.closest('.context-menu-item');
+          if (!btn || btn.disabled) return;
+          var id = btn.id;
+          // 先取走目标再隐藏：hideCtxMenu() 会把 ctxTarget 清空
+          var target = ctxTarget || { kind: 'root', path: '' };
           hideCtxMenu();
-          if (!targetPath) return;
-          var item = state.files.find(function (f) { return f.path === targetPath; });
+
+          if (id === 'ctx-new-doc' || id === 'ctx-new-folder') {
+            var kind = id === 'ctx-new-doc' ? 'file' : 'folder';
+            // 右键文件时新建到「该文件所在目录」，右键目录时新建到该目录下
+            var dir = target.kind === 'file' ? parentDirOf(target.path) : trimDirPath(target.path || '');
+            showCreateDialog(kind, dir, function (name) {
+              if (!name) return;
+              createNewEntry(dir, name, kind).catch(function (err) {
+                console.error('[Markdown Viewer] 新建失败', err);
+                toast('新建失败：' + (err && err.message ? err.message : '未知错误'));
+              });
+            });
+            return;
+          }
+
+          if (id === 'ctx-move') {
+            var moveItem = state.files.find(function (f) { return f.path === target.path; });
+            if (!moveItem) return;
+            showMoveDialog(moveItem, function (toDir) {
+              if (toDir == null) return;
+              moveFile(moveItem.path, toDir).catch(function (err) {
+                console.error('[Markdown Viewer] 移动失败', err);
+                toast('移动失败：' + (err && err.message ? err.message : '未知错误'));
+              });
+            });
+            return;
+          }
+
+          // 剩下三项只对「文件」有意义
+          if (target.kind !== 'file') return;
+          var item = state.files.find(function (f) { return f.path === target.path; });
           if (!item) return;
 
-          if (copyBtn) {
+          if (id === 'ctx-copy-path') {
             // 复制**工作区相对路径**：File System Access API 拿不到磁盘绝对路径，
             // 所以菜单文案也不能写「绝对路径」，否则等于承诺一件做不到的事。
             copyTextToClipboard(item.path);
-          } else if (renameBtn) {
+          } else if (id === 'ctx-rename') {
             // 重命名走页面内弹层：输入即校验、能力边界（快照模式只改列表名）在弹层里就讲清，
             // 真改磁盘的逻辑在 renameFile（src/24-core-files.js）。
             showRenameDialog(item, function (newName) {
               if (newName) renameFile(item.path, newName);
             });
-          } else if (removeBtn) {
-            var idx = state.files.findIndex(function (f) { return f.path === targetPath; });
+          } else if (id === 'ctx-remove') {
+            var idx = state.files.findIndex(function (f) { return f.path === target.path; });
             if (idx < 0) return;
             var removed = state.files.splice(idx, 1)[0];
-            if (state.currentPath === targetPath) {
+            if (state.currentPath === target.path) {
               state.currentPath = null;
               document.getElementById('markdown-body').innerHTML = '';
               document.getElementById('welcome').style.display = '';
@@ -1110,7 +1212,7 @@
 
       document.addEventListener('keydown', function (e) {
         if (e.key !== 'Escape') return;
-        // 重命名弹层自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
+        // 输入弹层（重命名 / 新建 / 移动到…）自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
         if (isRenameOpen()) return;
         hideCtxMenu();
       });
@@ -2119,7 +2221,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.38)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.39)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

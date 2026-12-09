@@ -38,6 +38,25 @@
     return String(nameOrPath || '').replace(/^.*[\\/]/, '');
   }
 
+  // ---------- 工作区路径小工具（v1.1.39） ----------
+  // 全项目对「目录前缀」只有一种写法：**不带**结尾斜杠（根目录是 ''）。
+  // 新建 / 移动 / 菜单目标目录都靠这三个函数，别在调用处手写字符串切片 ——
+  // 少写一次 replace 就会拼出 'notes//a.md' 这种路径，树里凭空多一级空目录。
+  function trimDirPath(dir) {
+    return String(dir == null ? '' : dir).replace(/^\/+|\/+$/g, '');
+  }
+
+  function parentDirOf(path) {
+    const p = String(path == null ? '' : path);
+    const i = p.lastIndexOf('/');
+    return i >= 0 ? p.slice(0, i) : '';
+  }
+
+  function joinDirName(dir, name) {
+    const d = trimDirPath(dir);
+    return d ? d + '/' + String(name == null ? '' : name) : String(name == null ? '' : name);
+  }
+
   // 返回该文件应使用的代码块语言；Markdown 或未识别的类型返回 ''
   function getFileLang(nameOrPath) {
     const base = baseName(nameOrPath).toLowerCase();
