@@ -18,7 +18,9 @@
  *      （pre-wrap / pre），按钮文案与设置抽屉复选框随之同步；
  *   6. 导出前只从 clone 里剥掉工具条，活 DOM 不受影响；
  *   7. 静态约束：两条路径都经 highlightPreBlocks 收口、inlineImagesForExport 调剥离函数、
- *      bindEvents 注册了事件委托、index.html 有设置项、CSS 用变量消费 white-space。
+ *      bindEvents 注册了事件委托、index.html 有设置项、CSS 用变量消费 white-space；
+ *   8. 观感（v1.1.41）：复制按钮文字不含 emoji（纯文字「复制」），折行不再用 is-on
+ *      强调色 —— 与「复制」按钮同色（同一套 .code-toolbar-btn 配色）。
  * ============================================================ */
 'use strict';
 
@@ -385,6 +387,11 @@ console.log('\nA. 两条渲染路径（围栏块 / 整份代码文件）');
   eq(badges[1].textContent, 'python', '整份代码文件徽标显示语言名');
   eq(badges[2].textContent, '无语言标记', '没有语言标记时如实显示「无语言标记」');
 
+  // v1.1.41 观感：复制按钮只留汉字，emoji 图标已去掉（不美观，且与小字号行高对不齐）
+  const copyBtnA = container.querySelectorAll('[data-code-action="copy"]')[0];
+  eq(copyBtnA.textContent, '复制', '复制按钮文字为纯文字「复制」（无 📋 emoji）');
+  ok(!/[\u{1F300}-\u{1FAFF}]/u.test(copyBtnA.textContent), '复制按钮文字里不含 emoji 码位');
+
   // 幂等：重复高亮不应挂第二份
   env.installCodeToolbars(container);
   eq(container.querySelectorAll('.code-toolbar').length, 3, '重复高亮不会重复挂工具条');
@@ -450,7 +457,8 @@ console.log('\nC. 折行开关：state → CSS 变量 + 按钮/设置同步');
   );
   const wrapBtn = container.querySelectorAll('[data-code-action="wrap"]')[0];
   eq(wrapBtn.textContent, '⇄ 折行：开', '折行开启时按钮文案正确');
-  ok(wrapBtn.classList.contains('is-on'), '折行开启时按钮带 is-on（强调色）');
+  // v1.1.41：折行按钮不再带 is-on 强调色（与「复制」同色同一套样式）
+  ok(!wrapBtn.classList.contains('is-on'), '折行开启时按钮不带 is-on（与复制按钮同色）');
 
   const mdBody = new El('div');
   documentStub._byId = { 'markdown-body': mdBody };
@@ -463,7 +471,7 @@ console.log('\nC. 折行开关：state → CSS 变量 + 按钮/设置同步');
   eq(documentStub.documentElement.style._vars['--md-code-wrap'], 'pre',
     'applySettings 把 --md-code-wrap 写成 pre（关闭折行 → 横向滚动）');
   eq(wrapBtn.textContent, '⇄ 折行：关', '按钮文案同步为「关」');
-  ok(!wrapBtn.classList.contains('is-on'), '关闭后去掉 is-on');
+  ok(!wrapBtn.classList.contains('is-on'), '关闭后也不带 is-on（全状态同色）');
   ok(wrapBtn.title.indexOf('横向滚动') >= 0, '按钮 title 说明当前是横向滚动', wrapBtn.title);
   ok(applied.saved > 0, '折行开关已落 localStorage（saveSettings 被调用）');
   ok(applied.rendered > 0, '设置抽屉复选框同步（renderSettingsEditor 被调用）');
@@ -531,6 +539,10 @@ console.log('\nE. 静态约束（拼接产物 / HTML / CSS）');
   ok(/\.code-toolbar\s*\{[\s\S]{0,300}?display: flex/.test(cssSrc), '工具条样式存在（flex 行内布局）');
   ok(/copyTextToClipboard\(codeEl\.textContent\)/.test(bundled), '复制读 code.textContent（不是 innerHTML）');
   ok(/state\.settings\.codeWrap !== false/.test(bundled), 'loadSettings 用 !== false 保老用户默认开启');
+  // v1.1.41 观感：复制按钮去图标、折行与复制同色（不再有 is-on 强调色这条路径）
+  ok(/makeCodeToolbarBtn\('copy', '复制'\)/.test(bundled), '复制按钮是纯文字「复制」（无 📋 emoji）');
+  ok(!/\.code-toolbar-btn\.is-on/.test(cssSrc), 'CSS 不再有 .code-toolbar-btn.is-on 强调色规则');
+  ok(!/classList\.toggle\('is-on'/.test(bundled), '折行按钮不再切换 is-on 类（配色与复制一致）');
 }
 
 // ---------- 汇总 ----------

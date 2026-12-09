@@ -1692,7 +1692,7 @@ body.sidebar-collapsed .sidebar-resizer {
   overflow-wrap: anywhere;
 }
 
-/* ===== 代码块工具条（v1.1.40）=====
+/* ===== 代码块工具条（v1.1.40，v1.1.41 去图标 / 统一配色）=====
    它是 <pre> 的**第一个子节点**（普通流，在 code 之上）：
    不用绝对定位 —— pre 是 position:relative + overflow:auto，浮层只能挤在 code 的
    padding 里，高度不够就会压住首行代码；放进普通流后，任何状态（含 hover）都压不住。
@@ -1751,10 +1751,9 @@ body.sidebar-collapsed .sidebar-resizer {
   outline-offset: 1px;
 }
 
-/* 折行开启 = 当前是「自动折行」状态，用强调色标出来 */
-.markdown-body .code-toolbar-btn.is-on {
-  color: var(--accent);
-}
+/* 折行按钮不再单独染强调色（v1.1.41）：与「复制」按钮同色同底，
+   状态只由文案（折行：开 / 关）与 title 表达。曾用 .is-on → var(--accent)，
+   一行里一蓝一灰显得割裂，用户反馈不美观。 */
 
 .markdown-body :not(pre) > code {
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;

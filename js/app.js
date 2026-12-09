@@ -1475,7 +1475,8 @@
     if (!btn) return;
     const on = state.settings.codeWrap !== false;
     btn.textContent = on ? '⇄ 折行：开' : '⇄ 折行：关';
-    if (btn.classList) btn.classList.toggle('is-on', on);
+    // 去掉 is-on 强调态（v1.1.41）：折行按钮与「复制」按钮共用同一套
+    // .code-toolbar-btn 配色，不再一蓝一灰；开/关只由文案与 title 表达。
     btn.title = on ? '当前自动折行，点击改为横向滚动' : '当前横向滚动，点击改为自动折行';
   }
 
@@ -1500,7 +1501,10 @@
     badge.textContent = codeToolbarLangLabel(codeEl);
     bar.appendChild(badge);
 
-    const copyBtn = makeCodeToolbarBtn('copy', '📋 复制');
+    // 复制按钮是纯文字（v1.1.41）：v1.1.40 的 📋 emoji 自带彩色字形、与小字号基线对不齐，
+    // 与「低调的工具条」不协调；按钮用途由 title 说明，去掉图标不损失信息。
+    // （折行按钮的 ⇄ 是普通符号字形、不是 emoji，保留以区分「开关状态」。）
+    const copyBtn = makeCodeToolbarBtn('copy', '复制');
     copyBtn.title = '复制这段代码（读 code.textContent，与源码逐字节一致）';
     bar.appendChild(copyBtn);
 
@@ -11743,7 +11747,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.40)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.41)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

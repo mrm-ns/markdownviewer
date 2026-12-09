@@ -286,6 +286,11 @@ function cmdCheckAll() {
   //   - 「删除」误用 hasBlockTarget 判据 → 拆成独立的 canDelete，
   //     否则非 Markdown 文件的「复制 / 编辑」会跟着一起消失（v1.1.0）
   const KNOWN_FIXED = [
+    // v1.1.41 代码块工具条观感：这两行是 v1.1.40 的原样被有意替换 ——
+    //   · 复制按钮去掉 📋 emoji（纯文字「复制」，图标不美观）；
+    //   · 折行按钮去掉 is-on 强调色（配色改成和复制一样，删掉整行 toggle）。
+    /^\s{4}if \(btn\.classList\) btn\.classList\.toggle\('is-on', on\);$/,
+    /^\s{4}const copyBtn = makeCodeToolbarBtn\('copy', '📋 复制'\);$/,
     // v1.1.40：settings / loadSettings 末尾追加 codeWrap（代码块自动折行），
     // 原来的「最后一个字段」行尾补逗号 —— 内容一字未动。
     /^\s{6}editMode: 'block'$/,
