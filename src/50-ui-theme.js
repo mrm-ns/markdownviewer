@@ -451,7 +451,10 @@
           // 工作区文档链接是否新窗口打开：同样默认关闭（=== true 才开）。
           openInternalLinksInNewTab: parsed.openInternalLinksInNewTab === true,
           // 编辑模式（v1.1.26）：只认 'page'，其余（含老版本没这个字段）一律 'block' = 历史行为。
-          editMode: normalizeEditMode(parsed.editMode)
+          editMode: normalizeEditMode(parsed.editMode),
+          // 代码块自动折行（v1.1.40）：用 !== false 而不是 Boolean() ——
+          // 老版本设置里没有这个字段，升级后必须落到默认「开启」（= 历史外观不变）。
+          codeWrap: parsed.codeWrap !== false
         };
       }
     } catch (e) {
@@ -513,6 +516,10 @@
     // 阅读宽度：0 = 占满窗口 → 写 none（不能写 0px，那会把正文压成一条线）
     root.style.setProperty('--md-reading-width',
       state.settings.readingWidth > 0 ? state.settings.readingWidth + 'px' : 'none');
+    // 代码块自动折行（v1.1.40）：**只写这一个变量**，样式表里 pre code 的
+    // white-space 用 var(--md-code-wrap, pre-wrap) 消费（§10：换行只由 CSS 控制）。
+    // 默认 pre-wrap = 历史外观，老用户的设置里没有这个字段也不会变样。
+    root.style.setProperty('--md-code-wrap', state.settings.codeWrap === false ? 'pre' : 'pre-wrap');
     // 注释斜体是写在 themeCss 生成的那段 CSS 里的（不是 CSS 变量），
     // 所以改设置后必须重新生成主题样式，否则开关要等切主题才生效。
     applyTheme();
@@ -544,6 +551,9 @@
     // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑
     const editModeSelect = document.getElementById('edit-mode-select');
     if (editModeSelect) editModeSelect.value = normalizeEditMode(state.settings.editMode);
+    // 代码块自动折行（设置抽屉，v1.1.40）：默认开启，只有显式存过 false 才是关
+    const codeWrapToggle = document.getElementById('code-wrap-toggle');
+    if (codeWrapToggle) codeWrapToggle.checked = state.settings.codeWrap !== false;
   }
 
 

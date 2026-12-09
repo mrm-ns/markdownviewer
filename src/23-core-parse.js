@@ -124,6 +124,99 @@
       block.classList.add('hljs');
       block.innerHTML = highlightCode(block.textContent, lang);
     });
+    // 工具条挂在这里：Markdown 围栏与「整份代码文件」两条渲染路径唯一的共同收口
+    //（renderMarkdown 的两个分支都会调它），只在一处挂就不可能漏掉一条。
+    installCodeToolbars(container);
+  }
+
+  // ---------- 代码块工具条（v1.1.40）：复制 / 语言徽标 / 折行切换 ----------
+  //
+  // 为什么工具条是 <pre> 的**第一个子节点**（普通流，位于 code 之上）：
+  //   1) 不能包 wrapper：正文块的识别（右键菜单 / 编辑 / 删除 / 插入锚点）靠
+  //      「沿 parentNode 找 #markdown-body 的直接子节点」+ pre 上的
+  //      data-source-line~data-source-end（§6.20）。包一层后「块」变成 wrapper(DIV)，
+  //      这些全部失效；
+  //   2) 也不能绝对定位浮在右上角：pre 是 position:relative + overflow:auto，
+  //      浮层只能挤在 code 的 padding 里，高度不够就压住首行代码（hover 更明显）。
+  //      放进普通流后代码首行永远在工具条下方，任何状态下都压不住首行。
+  //   pre 的属性一个都不动 —— data-source-* 是插入 / 编辑 / 删除的唯一锚点。
+  //
+  // 工具条文字不进 <code>：复制一律读 code.textContent，
+  // 高亮 span 不影响取文，工具条自己的标签也不会被抄进去。
+  function codeToolbarLangLabel(codeEl) {
+    const cls = (codeEl && codeEl.className) || '';
+    const m = /(?:^|\s)language-([\w-]+)(?:\s|$)/.exec(cls);
+    const raw = m ? m[1] : '';
+    // 与渲染时的归一同口径（如 Plain Text → text）；没有标记就如实说没有
+    return normalizeFenceLang(raw) || '无语言标记';
+  }
+
+  function syncCodeToolbarWrapBtn(btn) {
+    if (!btn) return;
+    const on = state.settings.codeWrap !== false;
+    btn.textContent = on ? '⇄ 折行：开' : '⇄ 折行：关';
+    if (btn.classList) btn.classList.toggle('is-on', on);
+    btn.title = on ? '当前自动折行，点击改为横向滚动' : '当前横向滚动，点击改为自动折行';
+  }
+
+  function makeCodeToolbarBtn(action, label) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'code-toolbar-btn';
+    btn.setAttribute('data-code-action', action);
+    btn.textContent = label;
+    return btn;
+  }
+
+  function buildCodeToolbar(pre) {
+    const codeEl = pre.querySelector('code');
+    if (!codeEl) return null;
+    // 用 span 而不是 div：<pre> 的内容模型是 phrasing content，div 属块级内容
+    const bar = document.createElement('span');
+    bar.className = 'code-toolbar';
+
+    const badge = document.createElement('span');
+    badge.className = 'code-toolbar-lang';
+    badge.textContent = codeToolbarLangLabel(codeEl);
+    bar.appendChild(badge);
+
+    const copyBtn = makeCodeToolbarBtn('copy', '📋 复制');
+    copyBtn.title = '复制这段代码（读 code.textContent，与源码逐字节一致）';
+    bar.appendChild(copyBtn);
+
+    const wrapBtn = makeCodeToolbarBtn('wrap', '');
+    syncCodeToolbarWrapBtn(wrapBtn);
+    bar.appendChild(wrapBtn);
+
+    return bar;
+  }
+
+  function installCodeToolbars(container) {
+    if (!container || !container.querySelectorAll) return;
+    container.querySelectorAll('pre').forEach(function (pre) {
+      // 幂等：同一容器被重复高亮时不要再挂第二份
+      if (pre.querySelector('.code-toolbar')) return;
+      const bar = buildCodeToolbar(pre);
+      if (!bar) return;
+      pre.insertBefore(bar, pre.firstChild);
+    });
+  }
+
+  // 折行开关改动后**不重渲染**（§6.18(b)：重建 DOM 会丢滚动位置），
+  // 只把按钮文案与高亮同步成新状态；实际换行由 CSS 变量 --md-code-wrap 驱动。
+  function refreshCodeToolbarWrapButtons() {
+    const btns = document.querySelectorAll('.code-toolbar [data-code-action="wrap"]');
+    if (!btns || !btns.forEach) return;
+    btns.forEach(syncCodeToolbarWrapBtn);
+  }
+
+  // 导出前把工具条从**克隆体**里剥掉：工具条是阅读交互，不属于导出内容。
+  // 只动 clone（inlineImagesForExport 里 cloneNode 出来的那份），活 DOM 不受影响。
+  function stripCodeToolbarsForExport(rootEl) {
+    if (!rootEl || !rootEl.querySelectorAll) return;
+    rootEl.querySelectorAll('.code-toolbar').forEach(function (bar) {
+      if (bar.parentNode) bar.parentNode.removeChild(bar);
+    });
   }
 
   // 代码/配置文件：整份内容作为一个代码块显示，按语言规则高亮。
@@ -330,6 +423,9 @@
     const clone = container.cloneNode(true);
     // 先把渲染尺寸固化下来（两套导出——HTML 与 PDF——都走这里，所以一处改动两边生效）
     freezeRenderedImageWidths(container, clone);
+    // 工具条是阅读交互（复制 / 折行），不属于导出内容：只从克隆体里剥掉，
+    // 活 DOM 一点不动。放在这里两边（exportCurrentHtml / exportCurrentPdf / 预览）同时生效。
+    stripCodeToolbarsForExport(clone);
     const imgs = clone.querySelectorAll('img');
     const pending = [];
     imgs.forEach(function (img) {

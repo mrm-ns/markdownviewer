@@ -1,5 +1,16 @@
 ---
 
+## [v1.1.40] - 2026-11-20
+### 新增
+- 代码块工具条（正文围栏块与「整份代码文件」两条渲染路径都生效）：`📋 复制` 读 `code.textContent` —— 高亮 span 不影响取文，取回内容与源码逐字节相等（含缩进与行尾空格）；语言徽标显示 `normalizeFenceLang()` 归一后的名字，无标记时写「无语言标记」、不伪造高亮；`⇄ 折行` 在 `pre-wrap` / `pre` 之间切换。
+- 设置 →「阅读与显示」新增「代码块自动折行」开关（`state.settings.codeWrap`，默认开 = 历史外观），落到 CSS 变量 `--md-code-wrap`；它与工具条上的「⇄ 折行」是同一个开关，改任一处另一处同步。
+- 导出 HTML / 导出 PDF / PDF 预览统一从 clone 里剥掉工具条（`stripCodeToolbarsForExport()` 挂在 `inlineImagesForExport()`），产物与旧版一致。
+- 新增 `tests/code_toolbar_selfcheck.js`（44 项）：两条路径都出工具条、复制内容逐字节相等、徽标文案、折行写回、`data-source-*` 未被改写、导出剥离；`REVERSE=1` 全红、`MUTATE_COPY=innerhtml` 能让「逐字节相等」变红。
+### 修复
+- 修复「设置 → 外部链接在新窗口打开」后点击外部链接时，**原本窗口也被导航到外部链接**：`window.open(url, '_blank', 'noopener,noreferrer')` 的 features 带 `noopener` 时规范要求**恒返回 `null`**，旧代码却拿返回值判断「弹窗被拦截」并兜底 `window.location.href = href`，判据永真 → 每次点击都多跳一次。现在只开新窗口、不再兜底导航（处理器仍在点击同步栈内，属用户手势，不会被拦截）。
+### 说明
+- 工具条**不包外层 wrapper**：Markdown 围栏的 `pre` 一旦被 `div` 包住，`getTopLevelBlock()` 会认到 wrapper，右键菜单 / 编辑 / 删除 / 插入锚点全部失效（§6.20 依赖 `pre[data-source-line]`）。工具条是 `insertBefore(bar, pre.firstChild)` 放进 `pre` 内部的 flex 条（`position: sticky` 顶在上方），`pre` 自身属性一个没动；实测工具条底边与首行代码顶边零重叠（`bar.bottom == code.top`）。
+
 ## [v1.1.39] - 2026-11-19
 ### 新增
 - **笔记库写操作补全：新建文档 / 新建文件夹 / 移动到…**：文件树标题栏新增 `＋` 入口，右键菜单按目标分三种（文件 / 目录 / 树空白处）。右键目录项时新建到该目录下，右键文件时新建到它所在目录。名字校验与重命名共用同一套规则（`validateEntryNameShape`），输入即校验、非法时确认按钮置灰。

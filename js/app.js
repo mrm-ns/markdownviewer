@@ -731,7 +731,11 @@
       // 'page'  = 整页编辑（点「编辑」弹出整篇源码的编辑弹层，适合大范围改写 / 通篇替换）。
       // 它只决定「点编辑时打开哪个编辑面」：复制 / 缩进 / 插入 / 删除等右键项不受影响。
       // 默认 'block' —— 老 localStorage 里没有这个字段时不能悄悄改变既有交互。
-      editMode: 'block'
+      editMode: 'block',
+      // 代码块自动折行（v1.1.40）：默认开启（与历史外观完全一致）。
+      // 关闭后 white-space 从 pre-wrap 改回 pre，长命令不再被折断、改为横向滚动。
+      // 落 CSS 变量 --md-code-wrap，由 applySettings() 一处写（§10：换行只由 CSS 控制）。
+      codeWrap: true
     },
     imageMap: {},       // path -> objectURL，用于相对路径图片
     dirHandle: null,    // File System Access API 的当前目录句柄
@@ -1231,6 +1235,9 @@
         // i 此时指向结束围栏（未闭合时越界），记录块末尾行号供插入定位使用
         const fenceEnd = Math.min(i, lines.length - 1);
         if (i < lines.length) i++;
+        // 注意：这里只是「交给 highlightPreBlocks 之前的原始产物」。
+        // 代码块工具条不在这里拼 —— 它由 highlightPreBlocks → installCodeToolbars()
+        // 统一挂载（围栏块与整份代码文件两条渲染路径唯一的共同收口）。
         html += '<pre data-source-line="' + (fenceStart + offset) + '" data-source-end="' + (fenceEnd + offset) + '"><code class="hljs language-' + escapeHtml(lang) + '">' + highlightCode(buf.join('\n'), lang) + '</code></pre>';
         continue;
       }
@@ -1436,6 +1443,99 @@
       const lang = langMatch ? langMatch[1] : '';
       block.classList.add('hljs');
       block.innerHTML = highlightCode(block.textContent, lang);
+    });
+    // 工具条挂在这里：Markdown 围栏与「整份代码文件」两条渲染路径唯一的共同收口
+    //（renderMarkdown 的两个分支都会调它），只在一处挂就不可能漏掉一条。
+    installCodeToolbars(container);
+  }
+
+  // ---------- 代码块工具条（v1.1.40）：复制 / 语言徽标 / 折行切换 ----------
+  //
+  // 为什么工具条是 <pre> 的**第一个子节点**（普通流，位于 code 之上）：
+  //   1) 不能包 wrapper：正文块的识别（右键菜单 / 编辑 / 删除 / 插入锚点）靠
+  //      「沿 parentNode 找 #markdown-body 的直接子节点」+ pre 上的
+  //      data-source-line~data-source-end（§6.20）。包一层后「块」变成 wrapper(DIV)，
+  //      这些全部失效；
+  //   2) 也不能绝对定位浮在右上角：pre 是 position:relative + overflow:auto，
+  //      浮层只能挤在 code 的 padding 里，高度不够就压住首行代码（hover 更明显）。
+  //      放进普通流后代码首行永远在工具条下方，任何状态下都压不住首行。
+  //   pre 的属性一个都不动 —— data-source-* 是插入 / 编辑 / 删除的唯一锚点。
+  //
+  // 工具条文字不进 <code>：复制一律读 code.textContent，
+  // 高亮 span 不影响取文，工具条自己的标签也不会被抄进去。
+  function codeToolbarLangLabel(codeEl) {
+    const cls = (codeEl && codeEl.className) || '';
+    const m = /(?:^|\s)language-([\w-]+)(?:\s|$)/.exec(cls);
+    const raw = m ? m[1] : '';
+    // 与渲染时的归一同口径（如 Plain Text → text）；没有标记就如实说没有
+    return normalizeFenceLang(raw) || '无语言标记';
+  }
+
+  function syncCodeToolbarWrapBtn(btn) {
+    if (!btn) return;
+    const on = state.settings.codeWrap !== false;
+    btn.textContent = on ? '⇄ 折行：开' : '⇄ 折行：关';
+    if (btn.classList) btn.classList.toggle('is-on', on);
+    btn.title = on ? '当前自动折行，点击改为横向滚动' : '当前横向滚动，点击改为自动折行';
+  }
+
+  function makeCodeToolbarBtn(action, label) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'code-toolbar-btn';
+    btn.setAttribute('data-code-action', action);
+    btn.textContent = label;
+    return btn;
+  }
+
+  function buildCodeToolbar(pre) {
+    const codeEl = pre.querySelector('code');
+    if (!codeEl) return null;
+    // 用 span 而不是 div：<pre> 的内容模型是 phrasing content，div 属块级内容
+    const bar = document.createElement('span');
+    bar.className = 'code-toolbar';
+
+    const badge = document.createElement('span');
+    badge.className = 'code-toolbar-lang';
+    badge.textContent = codeToolbarLangLabel(codeEl);
+    bar.appendChild(badge);
+
+    const copyBtn = makeCodeToolbarBtn('copy', '📋 复制');
+    copyBtn.title = '复制这段代码（读 code.textContent，与源码逐字节一致）';
+    bar.appendChild(copyBtn);
+
+    const wrapBtn = makeCodeToolbarBtn('wrap', '');
+    syncCodeToolbarWrapBtn(wrapBtn);
+    bar.appendChild(wrapBtn);
+
+    return bar;
+  }
+
+  function installCodeToolbars(container) {
+    if (!container || !container.querySelectorAll) return;
+    container.querySelectorAll('pre').forEach(function (pre) {
+      // 幂等：同一容器被重复高亮时不要再挂第二份
+      if (pre.querySelector('.code-toolbar')) return;
+      const bar = buildCodeToolbar(pre);
+      if (!bar) return;
+      pre.insertBefore(bar, pre.firstChild);
+    });
+  }
+
+  // 折行开关改动后**不重渲染**（§6.18(b)：重建 DOM 会丢滚动位置），
+  // 只把按钮文案与高亮同步成新状态；实际换行由 CSS 变量 --md-code-wrap 驱动。
+  function refreshCodeToolbarWrapButtons() {
+    const btns = document.querySelectorAll('.code-toolbar [data-code-action="wrap"]');
+    if (!btns || !btns.forEach) return;
+    btns.forEach(syncCodeToolbarWrapBtn);
+  }
+
+  // 导出前把工具条从**克隆体**里剥掉：工具条是阅读交互，不属于导出内容。
+  // 只动 clone（inlineImagesForExport 里 cloneNode 出来的那份），活 DOM 不受影响。
+  function stripCodeToolbarsForExport(rootEl) {
+    if (!rootEl || !rootEl.querySelectorAll) return;
+    rootEl.querySelectorAll('.code-toolbar').forEach(function (bar) {
+      if (bar.parentNode) bar.parentNode.removeChild(bar);
     });
   }
 
@@ -1643,6 +1743,9 @@
     const clone = container.cloneNode(true);
     // 先把渲染尺寸固化下来（两套导出——HTML 与 PDF——都走这里，所以一处改动两边生效）
     freezeRenderedImageWidths(container, clone);
+    // 工具条是阅读交互（复制 / 折行），不属于导出内容：只从克隆体里剥掉，
+    // 活 DOM 一点不动。放在这里两边（exportCurrentHtml / exportCurrentPdf / 预览）同时生效。
+    stripCodeToolbarsForExport(clone);
     const imgs = clone.querySelectorAll('img');
     const pending = [];
     imgs.forEach(function (img) {
@@ -8705,7 +8808,10 @@
           // 工作区文档链接是否新窗口打开：同样默认关闭（=== true 才开）。
           openInternalLinksInNewTab: parsed.openInternalLinksInNewTab === true,
           // 编辑模式（v1.1.26）：只认 'page'，其余（含老版本没这个字段）一律 'block' = 历史行为。
-          editMode: normalizeEditMode(parsed.editMode)
+          editMode: normalizeEditMode(parsed.editMode),
+          // 代码块自动折行（v1.1.40）：用 !== false 而不是 Boolean() ——
+          // 老版本设置里没有这个字段，升级后必须落到默认「开启」（= 历史外观不变）。
+          codeWrap: parsed.codeWrap !== false
         };
       }
     } catch (e) {
@@ -8767,6 +8873,10 @@
     // 阅读宽度：0 = 占满窗口 → 写 none（不能写 0px，那会把正文压成一条线）
     root.style.setProperty('--md-reading-width',
       state.settings.readingWidth > 0 ? state.settings.readingWidth + 'px' : 'none');
+    // 代码块自动折行（v1.1.40）：**只写这一个变量**，样式表里 pre code 的
+    // white-space 用 var(--md-code-wrap, pre-wrap) 消费（§10：换行只由 CSS 控制）。
+    // 默认 pre-wrap = 历史外观，老用户的设置里没有这个字段也不会变样。
+    root.style.setProperty('--md-code-wrap', state.settings.codeWrap === false ? 'pre' : 'pre-wrap');
     // 注释斜体是写在 themeCss 生成的那段 CSS 里的（不是 CSS 变量），
     // 所以改设置后必须重新生成主题样式，否则开关要等切主题才生效。
     applyTheme();
@@ -8798,6 +8908,9 @@
     // 编辑模式（设置抽屉，v1.1.26）：分块编辑 / 整页编辑
     const editModeSelect = document.getElementById('edit-mode-select');
     if (editModeSelect) editModeSelect.value = normalizeEditMode(state.settings.editMode);
+    // 代码块自动折行（设置抽屉，v1.1.40）：默认开启，只有显式存过 false 才是关
+    const codeWrapToggle = document.getElementById('code-wrap-toggle');
+    if (codeWrapToggle) codeWrapToggle.checked = state.settings.codeWrap !== false;
   }
 
 
@@ -9426,6 +9539,7 @@
     bindSidebarMenuEvents();
     bindContentMenuEvents();
     bindContentJumpEvents();
+    bindCodeToolbarEvents(); // 代码块工具条（v1.1.40）：复制 / 折行（事件委托）
     // 工具栏 / 侧栏的快捷交互（一键深色、侧栏拖宽）
     bindQuickToggleEvents();
     // 整页编辑弹层（v1.1.26）：保存 / 取消 / Ctrl+S / Tab 缩进
@@ -10156,6 +10270,19 @@
           state.settings.commentItalic = this.checked;
           applySettings();
           saveSettings();
+        });
+      }
+
+      // 代码块自动折行（设置抽屉，v1.1.40）：与代码块工具条上的「⇄ 折行」是**同一个开关**
+      //（一个写 state.settings.codeWrap，另一个跟着 sync 按钮文案）。
+      // 只改 CSS 变量 + 不重渲染 —— 重建 DOM 会丢滚动位置（§6.18(b)）。
+      const codeWrapToggle = document.getElementById('code-wrap-toggle');
+      if (codeWrapToggle) {
+        codeWrapToggle.addEventListener('change', function () {
+          state.settings.codeWrap = this.checked;
+          applySettings();
+          saveSettings();
+          refreshCodeToolbarWrapButtons();
         });
       }
 
@@ -11390,10 +11517,15 @@
             if (!state.settings.openLinksInNewTab) return;   // 关闭时保持历史行为（当前窗口打开）
             if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
             e.preventDefault();
-            // noopener/noreferrer：不把本页 window 交给目标页（安全），且不发送 Referer
-            const opened = window.open(href, '_blank', 'noopener,noreferrer');
-            // 弹窗被拦截时的兜底：退化为当前窗口打开，避免「点了没反应」
-            if (!opened) window.location.href = href;
+            // ⚠ 绝不能拿 window.open() 的返回值判断「弹窗是否被拦截」：
+            //   只要 features 里带 noopener / noreferrer，规范就要求返回 null
+            //   （新窗口的 opener 不可用、拿不到窗口引用），即返回值**每次**都是 null。
+            //   旧实现把 null 当成「被拦截」并兜底 `location.href = href`，
+            //   于是一次点击 = 新窗口打开 + **原窗口也跳到外部链接**（BUG.md 那条）。
+            // 本处理器在点击的同步执行栈里执行，属于用户手势，浏览器不会拦截弹窗；
+            // 万一被第三方拦截器拦下，也只是「这次没打开」，绝不能顺手改掉当前页面。
+            // 也不用给 <a> 写 target="_blank"：Ctrl / ⌘ / Shift 点击的原生语义要保住（见上）。
+            window.open(href, '_blank', 'noopener,noreferrer');
             return;
           }
 
@@ -11471,6 +11603,44 @@
       }
 
 
+  }
+
+  // 代码块工具条（v1.1.40）：复制 / 折行。
+  // 事件用**委托**挂在 #markdown-body 上，而不是进每个工具条按钮里：
+  //   正文每次渲染都会重建 DOM（renderMarkdown 整块 innerHTML 覆盖），
+  //   逐个按钮 addEventListener 每次都得重挂，且换文档后旧节点还活着时容易漏清理。
+  // 复制入口是纯读操作，快照 / 只读模式同样可用（不涉及写盘）。
+  function bindCodeToolbarEvents() {
+    const mdBody = document.getElementById('markdown-body');
+    if (!mdBody) return;
+    mdBody.addEventListener('click', function (e) {
+      if (!e.target || !e.target.closest) return;
+      const btn = e.target.closest('.code-toolbar-btn');
+      if (!btn) return;
+      // 工具条在 <pre> 内部：不阻止的话点击可能触发外层链接 / 图片弹层等处理器
+      e.preventDefault();
+      e.stopPropagation();
+      const pre = btn.closest('pre');
+      const codeEl = pre ? pre.querySelector('code') : null;
+      const action = btn.getAttribute('data-code-action');
+      if (action === 'copy') {
+        // 读 textContent，不是 innerHTML：高亮把它拆成一堆 span，
+        // innerHTML 会把标签一起抄走（与源码也不再逐字节相等）。
+        if (!codeEl) return;
+        copyTextToClipboard(codeEl.textContent);
+        return;
+      }
+      if (action === 'wrap') {
+        // 全局开关（同一个 state.settings.codeWrap，设置抽屉里的复选框是它的另一入口）。
+        // 只改 CSS 变量 + 按钮状态，不重渲染（§6.18(b)：重建 DOM 会丢滚动）。
+        state.settings.codeWrap = state.settings.codeWrap === false;
+        applySettings();
+        saveSettings();
+        refreshCodeToolbarWrapButtons();
+        renderSettingsEditor();
+        toast(state.settings.codeWrap ? '代码块已开启自动折行' : '代码块已关闭自动折行（改为横向滚动）');
+      }
+    });
   }
 
   // 拖拽打开 / 快捷键
@@ -11573,7 +11743,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.39)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.40)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

@@ -1685,9 +1685,75 @@ body.sidebar-collapsed .sidebar-resizer {
   font-size: var(--md-code-size, 13.5px) !important;
   line-height: 1.5;
   background: transparent;
-  white-space: pre-wrap;
+  /* 自动折行开关（v1.1.40）：值由 applySettings() 写进 --md-code-wrap（见 §10）。
+     兜底 pre-wrap = 历史外观，JS 没跑时与改动前完全一致。 */
+  white-space: var(--md-code-wrap, pre-wrap);
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+/* ===== 代码块工具条（v1.1.40）=====
+   它是 <pre> 的**第一个子节点**（普通流，在 code 之上）：
+   不用绝对定位 —— pre 是 position:relative + overflow:auto，浮层只能挤在 code 的
+   padding 里，高度不够就会压住首行代码；放进普通流后，任何状态（含 hover）都压不住。
+   <pre> 自身的属性与 data-source-* 一个都没动，右键 / 编辑 / 删除 / 插入锚点不受影响。 */
+.markdown-body .code-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 8px 12px 0;
+  /* 横向滚动时让工具条留在可视区左侧，不被长代码顶出视野 */
+  position: sticky;
+  left: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  user-select: none;
+}
+
+/* 语言徽标靠左，两个按钮靠右：margin-right:auto 把剩余空间吃掉 */
+.markdown-body .code-toolbar-lang {
+  margin-right: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--inline-code-bg, transparent);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.markdown-body .code-toolbar-btn {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.markdown-body .code-toolbar-btn:hover {
+  color: var(--app-fg);
+  background: var(--btn-hover, rgba(127, 127, 127, 0.12));
+  border-color: var(--btn-border, transparent);
+}
+
+.markdown-body .code-toolbar-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 折行开启 = 当前是「自动折行」状态，用强调色标出来 */
+.markdown-body .code-toolbar-btn.is-on {
+  color: var(--accent);
 }
 
 .markdown-body :not(pre) > code {

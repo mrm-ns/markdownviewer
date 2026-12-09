@@ -56,7 +56,11 @@
       // 'page'  = 整页编辑（点「编辑」弹出整篇源码的编辑弹层，适合大范围改写 / 通篇替换）。
       // 它只决定「点编辑时打开哪个编辑面」：复制 / 缩进 / 插入 / 删除等右键项不受影响。
       // 默认 'block' —— 老 localStorage 里没有这个字段时不能悄悄改变既有交互。
-      editMode: 'block'
+      editMode: 'block',
+      // 代码块自动折行（v1.1.40）：默认开启（与历史外观完全一致）。
+      // 关闭后 white-space 从 pre-wrap 改回 pre，长命令不再被折断、改为横向滚动。
+      // 落 CSS 变量 --md-code-wrap，由 applySettings() 一处写（§10：换行只由 CSS 控制）。
+      codeWrap: true
     },
     imageMap: {},       // path -> objectURL，用于相对路径图片
     dirHandle: null,    // File System Access API 的当前目录句柄

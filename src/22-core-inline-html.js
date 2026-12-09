@@ -142,6 +142,9 @@
         // i 此时指向结束围栏（未闭合时越界），记录块末尾行号供插入定位使用
         const fenceEnd = Math.min(i, lines.length - 1);
         if (i < lines.length) i++;
+        // 注意：这里只是「交给 highlightPreBlocks 之前的原始产物」。
+        // 代码块工具条不在这里拼 —— 它由 highlightPreBlocks → installCodeToolbars()
+        // 统一挂载（围栏块与整份代码文件两条渲染路径唯一的共同收口）。
         html += '<pre data-source-line="' + (fenceStart + offset) + '" data-source-end="' + (fenceEnd + offset) + '"><code class="hljs language-' + escapeHtml(lang) + '">' + highlightCode(buf.join('\n'), lang) + '</code></pre>';
         continue;
       }

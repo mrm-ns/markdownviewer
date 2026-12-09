@@ -286,6 +286,17 @@ function cmdCheckAll() {
   //   - 「删除」误用 hasBlockTarget 判据 → 拆成独立的 canDelete，
   //     否则非 Markdown 文件的「复制 / 编辑」会跟着一起消失（v1.1.0）
   const KNOWN_FIXED = [
+    // v1.1.40：settings / loadSettings 末尾追加 codeWrap（代码块自动折行），
+    // 原来的「最后一个字段」行尾补逗号 —— 内容一字未动。
+    /^\s{6}editMode: 'block'$/,
+    /^\s{10}editMode: normalizeEditMode\(parsed\.editMode\)$/,
+    // v1.1.40 外部链接 BUG 修复（BUG.md：新窗口打开后本窗口也被导航）：
+    //   noopener 下 window.open 恒返回 null，`if (!opened) location.href = href`
+    //   等于每次点击都把当前页面跳走。这 4 行被整段替换成「只 window.open、不读返回值」。
+    /^\s{12}\/\/ noopener\/noreferrer：不把本页 window 交给目标页（安全），且不发送 Referer$/,
+    /^\s{12}const opened = window\.open\(href, '_blank', 'noopener,noreferrer'\);$/,
+    /^\s{12}\/\/ 弹窗被拦截时的兜底：退化为当前窗口打开，避免「点了没反应」$/,
+    /^\s{12}if \(!opened\) window\.location\.href = href;$/,
     // v1.1.39：弹层状态变量随骨架抽取消掉「只服务重命名」的旧名
     /^\s{2}let renameDialogOpen = false;$/,
     // v1.1.39：缓存快照多存一份空目录（否则快照模式重启后新建的空文件夹消失）

@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.39">
+  <link rel="stylesheet" href="css/style.css?v=1.1.40">
 
   
   
@@ -302,6 +302,15 @@
               只影响阅读时的正文栏宽度（长行更好读）；导出的 HTML / PDF 版式不受影响。
             </div>
           </div>
+          <div class="form-row">
+            <label class="switch-label">
+              <input type="checkbox" id="code-wrap-toggle" checked>
+              <span>代码块自动折行（关闭后长命令横向滚动）</span>
+            </label>
+            <div class="pdf-preview-hint">
+              每个代码块右上角也有「⇄ 折行」按钮，可单独切换；两者是同一个开关。
+            </div>
+          </div>
         </details>
 
         <details class="settings-group" data-settings-section="edit">
@@ -413,6 +422,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.39"></script>
+  <script src="app.js?v=1.1.40"></script>
 </body>
 </html>

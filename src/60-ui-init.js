@@ -74,6 +74,7 @@
     bindSidebarMenuEvents();
     bindContentMenuEvents();
     bindContentJumpEvents();
+    bindCodeToolbarEvents(); // 代码块工具条（v1.1.40）：复制 / 折行（事件委托）
     // 工具栏 / 侧栏的快捷交互（一键深色、侧栏拖宽）
     bindQuickToggleEvents();
     // 整页编辑弹层（v1.1.26）：保存 / 取消 / Ctrl+S / Tab 缩进
@@ -804,6 +805,19 @@
           state.settings.commentItalic = this.checked;
           applySettings();
           saveSettings();
+        });
+      }
+
+      // 代码块自动折行（设置抽屉，v1.1.40）：与代码块工具条上的「⇄ 折行」是**同一个开关**
+      //（一个写 state.settings.codeWrap，另一个跟着 sync 按钮文案）。
+      // 只改 CSS 变量 + 不重渲染 —— 重建 DOM 会丢滚动位置（§6.18(b)）。
+      const codeWrapToggle = document.getElementById('code-wrap-toggle');
+      if (codeWrapToggle) {
+        codeWrapToggle.addEventListener('change', function () {
+          state.settings.codeWrap = this.checked;
+          applySettings();
+          saveSettings();
+          refreshCodeToolbarWrapButtons();
         });
       }
 
@@ -2038,10 +2052,15 @@
             if (!state.settings.openLinksInNewTab) return;   // 关闭时保持历史行为（当前窗口打开）
             if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
             e.preventDefault();
-            // noopener/noreferrer：不把本页 window 交给目标页（安全），且不发送 Referer
-            const opened = window.open(href, '_blank', 'noopener,noreferrer');
-            // 弹窗被拦截时的兜底：退化为当前窗口打开，避免「点了没反应」
-            if (!opened) window.location.href = href;
+            // ⚠ 绝不能拿 window.open() 的返回值判断「弹窗是否被拦截」：
+            //   只要 features 里带 noopener / noreferrer，规范就要求返回 null
+            //   （新窗口的 opener 不可用、拿不到窗口引用），即返回值**每次**都是 null。
+            //   旧实现把 null 当成「被拦截」并兜底 `location.href = href`，
+            //   于是一次点击 = 新窗口打开 + **原窗口也跳到外部链接**（BUG.md 那条）。
+            // 本处理器在点击的同步执行栈里执行，属于用户手势，浏览器不会拦截弹窗；
+            // 万一被第三方拦截器拦下，也只是「这次没打开」，绝不能顺手改掉当前页面。
+            // 也不用给 <a> 写 target="_blank"：Ctrl / ⌘ / Shift 点击的原生语义要保住（见上）。
+            window.open(href, '_blank', 'noopener,noreferrer');
             return;
           }
 
@@ -2119,6 +2138,44 @@
       }
 
 
+  }
+
+  // 代码块工具条（v1.1.40）：复制 / 折行。
+  // 事件用**委托**挂在 #markdown-body 上，而不是进每个工具条按钮里：
+  //   正文每次渲染都会重建 DOM（renderMarkdown 整块 innerHTML 覆盖），
+  //   逐个按钮 addEventListener 每次都得重挂，且换文档后旧节点还活着时容易漏清理。
+  // 复制入口是纯读操作，快照 / 只读模式同样可用（不涉及写盘）。
+  function bindCodeToolbarEvents() {
+    const mdBody = document.getElementById('markdown-body');
+    if (!mdBody) return;
+    mdBody.addEventListener('click', function (e) {
+      if (!e.target || !e.target.closest) return;
+      const btn = e.target.closest('.code-toolbar-btn');
+      if (!btn) return;
+      // 工具条在 <pre> 内部：不阻止的话点击可能触发外层链接 / 图片弹层等处理器
+      e.preventDefault();
+      e.stopPropagation();
+      const pre = btn.closest('pre');
+      const codeEl = pre ? pre.querySelector('code') : null;
+      const action = btn.getAttribute('data-code-action');
+      if (action === 'copy') {
+        // 读 textContent，不是 innerHTML：高亮把它拆成一堆 span，
+        // innerHTML 会把标签一起抄走（与源码也不再逐字节相等）。
+        if (!codeEl) return;
+        copyTextToClipboard(codeEl.textContent);
+        return;
+      }
+      if (action === 'wrap') {
+        // 全局开关（同一个 state.settings.codeWrap，设置抽屉里的复选框是它的另一入口）。
+        // 只改 CSS 变量 + 按钮状态，不重渲染（§6.18(b)：重建 DOM 会丢滚动）。
+        state.settings.codeWrap = state.settings.codeWrap === false;
+        applySettings();
+        saveSettings();
+        refreshCodeToolbarWrapButtons();
+        renderSettingsEditor();
+        toast(state.settings.codeWrap ? '代码块已开启自动折行' : '代码块已关闭自动折行（改为横向滚动）');
+      }
+    });
   }
 
   // 拖拽打开 / 快捷键
@@ -2221,7 +2278,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.39)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.40)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();
