@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.41">
+  <link rel="stylesheet" href="css/style.css?v=1.1.42">
 
   
   
@@ -100,6 +100,8 @@
         <div class="sidebar-tabs">
           <button class="sidebar-tab active" data-sidebar-tab="files" type="button">📄 文档列表</button>
           <button class="sidebar-tab" data-sidebar-tab="outline" type="button">📑 当前大纲</button>
+          <!-- 回收站（v1.1.42）：删除只是移入 .trash/，这里可还原或清空 -->
+          <button class="sidebar-tab" data-sidebar-tab="trash" type="button">🗑️ 回收站</button>
         </div>
         <div class="sidebar-header">
           <span id="sidebar-title">文档列表</span>
@@ -121,6 +123,14 @@
         </div>
         <div id="outline-panel" class="sidebar-panel" hidden>
           <div id="outline-tree" class="file-tree"></div>
+        </div>
+        <!-- 回收站面板（v1.1.42）：清单来自磁盘 .trash/，行内「♻ 还原」走事件委托 -->
+        <div id="trash-panel" class="sidebar-panel" hidden>
+          <div id="trash-tree" class="file-tree"></div>
+          <div class="trash-actions">
+            <button id="btn-empty-trash" class="trash-clear" type="button" disabled
+                    title="永久删除回收站里的全部文件（不可恢复）">🗑️ 清空回收站</button>
+          </div>
         </div>
       </aside>
 
@@ -422,6 +432,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.41"></script>
+  <script src="app.js?v=1.1.42"></script>
 </body>
 </html>

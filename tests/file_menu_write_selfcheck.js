@@ -86,7 +86,7 @@ function sliceFunction(src, name) {
 
 const EXPORTED = [
   // 路径小工具（新建 / 移动都靠这三个，别在别处手写切片）
-  ['util', 'trimDirPath'], ['util', 'parentDirOf'], ['util', 'joinDirName'],
+  ['util', 'trimDirPath'], ['util', 'parentDirOf'], ['util', 'joinDirName'], ['util', 'isTrashPath'],
   // 磁盘写操作
   ['files', 'getDirectoryHandleByPath'], ['files', 'ensureWritePermission'],
   ['files', 'describeDiskReason'], ['files', 'createEntryOnDisk'],
@@ -104,10 +104,13 @@ const parts = EXPORTED.map(function (pair) {
   return sliceFunction(SOURCES[pair[0]], pair[1]);
 }).join('\n');
 
+// isTrashPath 依赖 TRASH_DIR（v1.1.42 回收站：.trash 不算工作区目录）
+const trashConsts = "const TRASH_DIR = '.trash';\n";
+
 const factory = new Function(
   'state', 'toast', 'document', 'saveExpandedFolders', 'renderTree', 'openFile',
   'saveReadingState', 'escapeHtml', 'isMarkdownFile', 'File', 'console',
-  parts + '\n' +
+  trashConsts + parts + '\n' +
   'return {' + EXPORTED.map(function (p) { return p[1] + ': ' + p[1]; }).join(', ') + '};'
 );
 

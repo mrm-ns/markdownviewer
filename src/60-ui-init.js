@@ -72,6 +72,7 @@
     bindSettingsSectionEvents(); // 设置抽屉：分组折叠（记 localStorage）+ PDF 区首次展开时刷预览
     bindSidebarEvents();
     bindSidebarMenuEvents();
+    bindTrashEvents(); // 回收站（v1.1.42）：还原 / 两步确认清空
     bindContentMenuEvents();
     bindContentJumpEvents();
     bindCodeToolbarEvents(); // 代码块工具条（v1.1.40）：复制 / 折行（事件委托）
@@ -1075,10 +1076,16 @@
           return buildFileMenuHtml({
             canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
             canRename: true,
-            canRemoveFromList: true,
+            // 删除（v1.1.42）：删除 = 移到 .trash/ 回收站，必须真的能写盘，所以与新建/移动同一条判据。
+            // 快照模式下入口**置灰**并写明原因（§6.4 / §6.11：宁可显示置灰项，也不要让功能消失）。
+            canTrash: true,
+            // 「从列表移除」只剩快照模式一条路：那里磁盘写不了，至少允许把它从当前列表摘掉。
+            // 有句柄时不做「假删」—— 用户要的是删除，给他真删（进回收站）而不是骗他文件没了。
+            canRemoveFromList: !w.render,
             canCreate: w.render,
             canMove: w.render,
             createDenied: w.denied,
+            trashDenied: w.denied,
             moveDenied: w.denied,
             deniedTitle: w.title
           });
@@ -1201,7 +1208,15 @@
             showRenameDialog(item, function (newName) {
               if (newName) renameFile(item.path, newName);
             });
+          } else if (id === 'ctx-trash') {
+            // 删除 = 移动到 .trash/（不真删）；回欢迎页 / 清阅读现场 / toast 全在 moveToTrash 里统一处理
+            moveToTrash(item.path).catch(function (err) {
+              console.error('[Markdown Viewer] 删除失败', err);
+              toast('删除失败：' + (err && err.message ? err.message : '未知错误'));
+            });
           } else if (id === 'ctx-remove') {
+            // 「从列表移除」是快照模式下的唯一出口：浏览器不允许脚本重写用户选过的目录（§6.11），
+            // 磁盘删不了，但至少能把它从当前列表里摘掉。有句柄时请用「删除到回收站」。
             var idx = state.files.findIndex(function (f) { return f.path === target.path; });
             if (idx < 0) return;
             var removed = state.files.splice(idx, 1)[0];
@@ -1212,7 +1227,7 @@
               document.title = 'Markdown Viewer';
             }
             renderTree();
-            toast('已移除：' + removed.name + '（剩余 ' + state.files.length + ' 个文件）');
+            toast('已移除「' + removed.name + '」（剩余 ' + state.files.length + ' 个文件）');
           }
         });
       }
@@ -1231,6 +1246,76 @@
         hideCtxMenu();
       });
 
+  }
+
+  // 回收站面板的事件绑定（v1.1.42）。只在启动时绑一次：条目整块重建（innerHTML），
+  // 所以「♻ 还原」按钮走**事件委托**；清空按钮是 index.html 的常驻节点。
+  //
+  // 清空 = 唯一**不可恢复**的操作，按项目口径走「两步放弃」（§6.24）：
+  // 第一次点击只把按钮改成「⚠ 确认清空」并 toast 解释后果，第二次才真删。
+  // 不用 window.confirm；armed 状态 4 秒后自动复位，切走页签也复位 ——
+  // 避免「随手点了一下、过一会儿又随手点了一下」就把文件永久删掉。
+  function bindTrashEvents() {
+    var emptyArmed = false;
+    var emptyTimer = null;
+    var clearBtn = document.getElementById('btn-empty-trash');
+    var trashTree = document.getElementById('trash-tree');
+
+    function disarmEmpty() {
+      emptyArmed = false;
+      if (emptyTimer) { clearTimeout(emptyTimer); emptyTimer = null; }
+      if (clearBtn) {
+        clearBtn.classList.remove('is-armed');
+        clearBtn.textContent = '🗑️ 清空回收站';
+      }
+    }
+
+    if (trashTree) {
+      trashTree.addEventListener('click', function (e) {
+        var restoreBtn = e.target.closest('.trash-restore');
+        if (!restoreBtn) return;
+        var item = restoreBtn.closest('.trash-item');
+        var trashName = item ? item.getAttribute('data-trash-name') : null;
+        if (!trashName) return;
+        restoreBtn.disabled = true;
+        restoreFromTrash(trashName).then(function (done) {
+          // 成功时整块已重渲染（按钮节点没了）；失败要把按钮放回去，否则这一条就再也点不动
+          if (!done) restoreBtn.disabled = false;
+        }).catch(function (err) {
+          console.error('[Markdown Viewer] 还原失败', err);
+          toast('还原失败：' + (err && err.message ? err.message : '未知错误'));
+          restoreBtn.disabled = false;
+        });
+      });
+    }
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        if (clearBtn.disabled) return;
+        if (!emptyArmed) {
+          emptyArmed = true;
+          clearBtn.classList.add('is-armed');
+          clearBtn.textContent = '⚠ 确认清空（不可恢复）';
+          toast('清空回收站会**永久删除**里面的全部文件，且无法撤销。再点一次确认。');
+          if (emptyTimer) clearTimeout(emptyTimer);
+          emptyTimer = setTimeout(disarmEmpty, 4000);
+          return;
+        }
+        disarmEmpty();
+        clearBtn.disabled = true;
+        emptyTrash().catch(function (err) {
+          console.error('[Markdown Viewer] 清空回收站失败', err);
+          toast('清空回收站失败：' + (err && err.message ? err.message : '未知错误'));
+        });
+      });
+    }
+
+    // 切走回收站页签就复位确认态：改用其它页签后再回来，第一次点击必须仍只是「武装」
+    document.querySelectorAll('.sidebar-tab').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.getAttribute('data-sidebar-tab') !== 'trash') disarmEmpty();
+      });
+    });
   }
 
   // 正文右键菜单：复制 / 编辑 / 插入 / 缩进 / 删除
@@ -2278,7 +2363,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.41)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.42)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

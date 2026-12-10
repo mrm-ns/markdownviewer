@@ -367,6 +367,9 @@ function cmdCheckAll() {
     /^\s{2}\/\/ 只翻转 isDark（不动配色方案），等价于主题抽屉里的那个复选框，但一次点击完成。$/,
     // v1.1.31：startEditForTarget 上方「两种编辑面」注释里的函数名清单，startEditTable → startEditTableCells
     /^\s{2}\/\/     startEditTextElement \/ startEditCodeBlock \/ startEditTable \/ startEditCodeFile，\*\*失焦即保存\*\*；$/,
+    // v1.1.42 回收站：state 的**最后一个字段** lastInsertLang 追加了逗号（后面加了
+    // trashEntries / trashView 两个字段），该行内容一字未动 —— 与原口径一致。
+    /^\s{4}lastInsertLang: '' \/\/ 上次插入代码块时填写的语言（下次插入默认沿用）$/,
   ];
   // 整函数重写的白名单：当一次修改是「整段重写」某个函数而不是改几行时，
   // 逐行白名单会膨胀到几十条、失去审计意义。这里按「函数体范围」放行：
@@ -469,6 +472,18 @@ function cmdCheckAll() {
     //     promptDialogOpen（语义扩成「任意输入弹层是否打开」，调用点契约不变）。
     ['buildTree', 'renderTree', 'renameEntryOnDisk', 'validateRenameName', 'buildFileMenuHtml',
      'showRenameDialog', 'isRenameOpen'],
+    // v1.1.42 删除文件走 .trash/ 回收站：
+    //   · moveEntryOnDisk 新增可选第 5 参 dstName（回收站要存成 <时间戳>-<原名>、
+    //     还原要按原名或 `a (2).md`）—— 内部三处 dest 判定全换，基线里这几行一行都对不上；
+    //   · listWorkspaceDirs 过滤 .trash（否则「移动到…」能把文件挪进回收站）；
+    //   · setSidebarTab 从两页签扩成三页签（多出「🗑️ 回收站」面板与磁盘重读），整段重写；
+    //   · restoreFromSnapshot 的 dirs 过滤加 isTrashPath（旧快照可能混进 .trash，整段重写）。
+    // 新增的顶层函数（isTrashPath / trashPathOf / trashTimestamp / buildTrashName /
+    // parseTrashName / parseTrashIndexText / buildRestoreName / ensureTrashDirHandle /
+    // readTrashIndex / writeTrashIndex / listTrashEntries / makeUniqueTrashName /
+    // refreshTrashEntries / formatTrashSize / renderTrashPanel / moveToTrash /
+    // restoreFromTrash / emptyTrash / bindTrashEvents）都是纯新增，基线里没有，无需登记。
+    ['moveEntryOnDisk', 'listWorkspaceDirs', 'setSidebarTab', 'restoreFromSnapshot'],
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

@@ -65,10 +65,13 @@ print('图标哈希校验通过，开始备份...')
 # ---------- 自动收集所有文件（排除 backup 目录与构建产物） ----------
 # 构建产物（packup.py 生成的便携版 zip）是「打包出来的东西」，不属于源码快照：
 # 留在里面会让每份备份都白胖 300KB 以上，也会随备份一路传下去。
-SKIP_ROOT_FILES = {'markdown-viewer-portable.zip', 'hutao.jpg'}
+SKIP_ROOT_FILES = {'markdown-viewer-portable.zip', 'hutao.jpg', 'BUG.md'}
 # hutao.jpg 是 PDF 水印的**原图**（1022×1022 / 127KB）：正文与便携包都不用它，
 # 便携包只用预压缩的 hutao-logo-300.jpg（packup.py 的 EXCLUDED_ASSETS 登记的是同一件事）。
 # 它同样不属于源码快照 —— 每份备份白白多 127KB，回滚时也用不上。
+# BUG.md 是**本机的临时缺陷清单**（文件头写明「不保存、不上传，修完即删」）：
+# 它属于开发过程的便签，不是源码快照的一部分 —— 混进备份会让「回滚到某版本」带上
+# 一份别的机器上根本不存在的待办，所以与构建产物同一口径，顶层直接跳过。
 # 目录级跳过：__pycache__ 是 CPython 的字节码缓存，机器生成、随 Python 版本变化，
 # 任何层级出现都不属于源码快照（运行 .py 脚本或导入本地模块时会自动重建）。
 SKIP_DIR_NAMES = {'__pycache__'}

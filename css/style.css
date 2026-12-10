@@ -662,6 +662,12 @@ body.sidebar-collapsed .sidebar-resizer {
   color: var(--muted);
   background: transparent;
   border: none;
+  /* 三个页签（v1.1.42 加了「🗑️ 回收站」）在侧栏拖到最窄 220px 时一行放不下：
+     flex 子项默认 min-width:auto 会拒绝收缩 → 溢出被 .sidebar 的 overflow:hidden 裁掉。
+     给 0 让它按比例收缩，并用省略号表示被裁（宁可缩，也不要整块看不见）。 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   /* 选中态用底部 2px 指示条（tab 语义），与抽屉里的「按钮组选中态」分工不同 */
   border-bottom: 2px solid transparent;
   cursor: pointer;
@@ -829,6 +835,116 @@ body.sidebar-collapsed .sidebar-resizer {
   flex: 1;
   overflow-y: auto;
   padding: 8px 6px;
+}
+
+/* ===== 回收站（v1.1.42） =====
+   侧栏第三个页签：一条删除记录 = 原名 + 原目录/大小 + 「♻ 还原」。
+   刻意**不**复用 .file-item 的 flex 单行样式：这里要显示两行元信息（原名 + 原目录），
+   单行放不下，挤成省略号会让「还原哪一篇」看不出来。
+   行内按钮不是 flex 容器：.trash-item 才是 flex，按钮自己保持普通 inline-flex（§6.25 同款道理）。 */
+.trash-actions {
+  flex-shrink: 0;
+  padding: 8px 6px;
+  border-top: 1px solid var(--sidebar-border);
+}
+
+.trash-clear {
+  width: 100%;
+  min-height: var(--control-height-sm);
+  padding: 0 var(--control-pad-x-sm);
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.trash-clear:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--md-danger);
+}
+
+.trash-clear:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 「两步放弃」第一步：按钮变成明确的危险态，让「再点一次就永久删除」看得见 */
+.trash-clear.is-armed {
+  background: var(--danger-soft);
+  border-color: var(--md-danger);
+  color: var(--md-danger);
+  font-weight: 600;
+}
+
+.trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 两行文字 + 内边距：不用 min-height 固定，让长文件名 / 长目录能自然长高 */
+  padding: 6px var(--control-pad-x-sm);
+  margin: 1px 0;
+  border-radius: var(--control-radius);
+  font-size: 13px;
+  transition: background-color 0.12s ease;
+}
+
+.trash-item:hover {
+  background: var(--sidebar-hover);
+}
+
+.trash-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;   /* 关键：flex 子项默认 min-width:auto，不写 0 长名字会把按钮挤出视口 */
+  flex: 1;
+}
+
+.trash-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-fg);
+}
+
+.trash-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.trash-restore {
+  flex-shrink: 0;
+  min-height: var(--control-height-sm);
+  padding: 0 var(--control-pad-x-sm);
+  border: 1px solid var(--btn-border);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--app-fg);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.trash-restore:hover:not(:disabled) {
+  background: var(--sidebar-hover);
+}
+
+.trash-restore:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .empty-tip {

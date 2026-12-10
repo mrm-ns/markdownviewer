@@ -93,7 +93,14 @@
     pdfLayout: Object.assign({}, PDF_LAYOUT_DEFAULTS), // 导出 PDF 版式（字号/行高/纸张/字体），与阅读器 state.settings 无关
     pdfPreviewBody: null, // PDF 预览缓存的正文 HTML（图片已内联）；正文重渲染时置空
     themeMode: 'code', // 主题编辑器模式：'code' | 'pdf'
-    lastInsertLang: '' // 上次插入代码块时填写的语言（下次插入默认沿用）
+    lastInsertLang: '', // 上次插入代码块时填写的语言（下次插入默认沿用）
+    // 回收站（v1.1.42）：条目 = [{ name, originalPath, originalName, deletedAt, size }]。
+    // 磁盘上的真实内容在 `.trash/<时间戳>-<原名>`，这张表只是「文件名 → 原始路径」的映射，
+    // 存 `.trash/index.json`（见 24-core-files.js 的 loadTrashEntries / writeTrashIndexToDisk）。
+    // **不持久化到 localStorage**：回收站的真实来源永远是磁盘目录，缓存只会让两边走偏。
+    trashEntries: [],
+    // 回收站页签是否正被查看（渲染 / 刷新入口据此分流，避免动到文件树）
+    trashView: false
   };
 
   // ---------- 自定义语言支持 ----------

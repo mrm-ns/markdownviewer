@@ -65,6 +65,87 @@
     return d ? d + '/' + String(name == null ? '' : name) : String(name == null ? '' : name);
   }
 
+  // ---------- 回收站路径规则（v1.1.42） ----------
+  // 「删除」不是真删：文件被移到工作区根的 .trash/ 目录，可随时还原。
+  //   · 回收站文件名：<时间戳>-<原名>（同名冲突时序号插在时间戳之后：<时间戳>-2-<原名>）
+  //   · 原始路径记在 .trash/index.json（文件名只保留原名，保持可读）
+  //   · .trash/ 永远不出现在文件树 / 全文搜索 / 目录候选里 —— isTrashPath 是唯一判据
+  const TRASH_DIR = '.trash';
+  const TRASH_INDEX_NAME = 'index.json';
+
+  // 判据是「路径里**任意一级**叫 .trash」而不是只看根前缀：
+  //   · 本应用自己的回收站在工作区根（`.trash/a.md`）；
+  //   · 但兼容模式（<input webkitdirectory>）下用户选中目录的 webkitRelativePath 会带上
+  //     选中目录名（`笔记/.trash/a.md`），只看前缀就漏了 → 回收站内容照样混进文件树 / 全文搜索。
+  // .trash 约定为隐藏目录（与 .git 同口径），任何层级都不进文档列表。
+  function isTrashPath(path) {
+    const p = String(path == null ? '' : path).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!p) return false;
+    const parts = p.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === TRASH_DIR) return true;
+    }
+    return false;
+  }
+
+  // 回收站内的条目路径：`<时间戳>-<原名>`（不带 .trash/ 前缀，句柄层用它）
+  function trashPathOf(trashName) {
+    return TRASH_DIR + '/' + String(trashName == null ? '' : trashName);
+  }
+
+  function pad2(n) {
+    n = Number(n) || 0;
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  // 本地时间戳（YYYYMMDD-HHmmss）：人类可读，且按名字排序即按删除时间排序
+  function trashTimestamp(date) {
+    const d = date || new Date();
+    return String(d.getFullYear()) + pad2(d.getMonth() + 1) + pad2(d.getDate()) +
+      '-' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+  }
+
+  // 回收站里的文件名。seq > 1 时序号插在**时间戳之后**（不是接在原名末尾）：
+  // 这样 parseTrashName 仍能还原出完整原名。
+  function buildTrashName(originalName, stamp, seq) {
+    const name = baseName(originalName) || 'file';
+    const prefix = String(stamp == null ? '' : stamp) || trashTimestamp();
+    const n = Number(seq) >= 2 ? Math.floor(Number(seq)) : 1;
+    return prefix + (n > 1 ? '-' + n : '') + '-' + name;
+  }
+
+  function parseTrashName(trashName) {
+    const m = /^(\d{8}-\d{6})(?:-(\d+))?-(.+)$/.exec(String(trashName == null ? '' : trashName));
+    if (!m) return null;
+    return { stamp: m[1], seq: m[2] ? Number(m[2]) : 1, originalName: m[3] };
+  }
+
+  // 没有 index.json 时的兜底元数据：还原到根目录、用文件名里的原名
+  function trashMetaFromName(trashName) {
+    const parsed = parseTrashName(trashName);
+    const name = parsed ? parsed.originalName : baseName(trashName);
+    return { originalPath: name, originalName: name, deletedAt: null };
+  }
+
+  function parseTrashIndexText(text) {
+    try {
+      const parsed = JSON.parse(String(text == null ? '' : text));
+      const entries = parsed && parsed.entries;
+      return entries && typeof entries === 'object' ? entries : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  // 还原时的同名冲突处理：`a.md` → `a (2).md`（插在扩展名之前，不破坏文件类型）
+  function buildRestoreName(name, seq) {
+    const base = baseName(name) || 'file';
+    const n = Number(seq) >= 2 ? Math.floor(Number(seq)) : 1;
+    if (n === 1) return base;
+    const dot = base.lastIndexOf('.');
+    return dot > 0 ? base.slice(0, dot) + ' (' + n + ')' + base.slice(dot) : base + ' (' + n + ')';
+  }
+
   // 返回该文件应使用的代码块语言；Markdown 或未识别的类型返回 ''
   function getFileLang(nameOrPath) {
     const base = baseName(nameOrPath).toLowerCase();
@@ -768,7 +849,14 @@
     pdfLayout: Object.assign({}, PDF_LAYOUT_DEFAULTS), // 导出 PDF 版式（字号/行高/纸张/字体），与阅读器 state.settings 无关
     pdfPreviewBody: null, // PDF 预览缓存的正文 HTML（图片已内联）；正文重渲染时置空
     themeMode: 'code', // 主题编辑器模式：'code' | 'pdf'
-    lastInsertLang: '' // 上次插入代码块时填写的语言（下次插入默认沿用）
+    lastInsertLang: '', // 上次插入代码块时填写的语言（下次插入默认沿用）
+    // 回收站（v1.1.42）：条目 = [{ name, originalPath, originalName, deletedAt, size }]。
+    // 磁盘上的真实内容在 `.trash/<时间戳>-<原名>`，这张表只是「文件名 → 原始路径」的映射，
+    // 存 `.trash/index.json`（见 24-core-files.js 的 loadTrashEntries / writeTrashIndexToDisk）。
+    // **不持久化到 localStorage**：回收站的真实来源永远是磁盘目录，缓存只会让两边走偏。
+    trashEntries: [],
+    // 回收站页签是否正被查看（渲染 / 刷新入口据此分流，避免动到文件树）
+    trashView: false
   };
 
   // ---------- 自定义语言支持 ----------
@@ -2122,6 +2210,8 @@
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
       const path = file.webkitRelativePath || file.name;
+      // 回收站（v1.1.42）：.trash/ 下的内容永远不进文档列表与全文搜索
+      if (isTrashPath(path)) continue;
       if (isSupportedFile(file.name)) {
         files.push({ path: path, name: file.name, file: file });
       } else if (isImageFile(file.name)) {
@@ -2282,6 +2372,8 @@
     const imageMap = {};
     const dirs = [];
     wrapped.forEach(function (item) {
+      // 回收站（v1.1.42）：.trash 本身与其下内容都不进文档列表（含任何层级的 .trash）
+      if (isTrashPath(item.path)) return;
       // 目录条目（dir: true，来自 listFilesFromDirectoryHandle）：只用来补出空目录
       if (item.dir) {
         const dirPath = trimDirPath(item.path);
@@ -2552,7 +2644,11 @@
   // 移动 = 复制到目标 + 删源。**不要**改用 FileSystemFileHandle.move()：
   // 那个方法在 Chromium 里只为 OPFS 实现，用户选中的普通目录句柄恒没有它（§6.26 已踩过）。
   // 三种不可继续的情况一律在「建任何东西之前」判掉：同目录、目标目录不可用、目标同名。
-  async function moveEntryOnDisk(rootHandle, fromDir, name, toDir) {
+  //
+  // dstName（v1.1.42）：目标文件名可与源不同 —— 回收站要把 `a.md` 存成 `<时间戳>-a.md`，
+  // 还原时又要按原名（或 `a (2).md`）放回去。默认等于源文件名（新建/移动的既有行为不变）。
+  async function moveEntryOnDisk(rootHandle, fromDir, name, toDir, dstName) {
+    const dest = String(dstName == null || dstName === '' ? name : dstName);
     if (!rootHandle) return { ok: false, reason: 'no-handle' };
     if (trimDirPath(fromDir) === trimDirPath(toDir)) return { ok: false, reason: 'same-dir' };
     let srcHandle;
@@ -2578,7 +2674,7 @@
       // 那是数据丢失，比「移动失败」严重得多。不带 create 抛 NotFoundError 才说明「没有」。
       let exists = true;
       try {
-        await dstDirHandle.getFileHandle(name);
+        await dstDirHandle.getFileHandle(dest);
       } catch (e) {
         exists = false;
       }
@@ -2587,7 +2683,7 @@
       const srcFile = await (await srcHandle.getFileHandle(name)).getFile();
       // **按二进制读**（arrayBuffer），不要 text()：移动不该改字节（GBK / BOM / 二进制）。
       const data = await srcFile.arrayBuffer();
-      const dstHandle = await dstDirHandle.getFileHandle(name, { create: true });
+      const dstHandle = await dstDirHandle.getFileHandle(dest, { create: true });
       created = true;
       const writable = await dstHandle.createWritable();
       await writable.write(data);
@@ -2596,7 +2692,7 @@
       return { ok: true, reason: '' };
     } catch (e) {
       if (created) {
-        try { await dstDirHandle.removeEntry(name); } catch (e2) { /* 清理失败不影响主判断 */ }
+        try { await dstDirHandle.removeEntry(dest); } catch (e2) { /* 清理失败不影响主判断 */ }
       }
       return { ok: false, reason: 'error:' + (e && e.message ? e.message : String(e)) };
     }
@@ -2619,7 +2715,7 @@
       set.add(trimDirPath(d));
     });
     const dirs = [];
-    set.forEach(function (d) { if (d) dirs.push(d); });
+    set.forEach(function (d) { if (d && !isTrashPath(d)) dirs.push(d); });
     dirs.sort(function (a, b) {
       return a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
     });
@@ -2733,12 +2829,357 @@
     return true;
   }
 
+  // ---------- 回收站（v1.1.42） ----------
+  // 「删除」永远不会真删文件：移动到工作区根的 `.trash/`，随时可还原。
+  // 为什么不用 `removeEntry()` 直接删：File System Access 下它**不可恢复**，而撤销栈只有
+  // 20 步且不跨文件 —— 手滑删掉一篇笔记是不可接受的失败模式（见 TASKLIST v1.1.42）。
+  //
+  // 磁盘布局：
+  //   .trash/<时间戳>-<原名>   ← 真身（保持可读，按名字排序即按删除时间排序）
+  //   .trash/index.json        ← 文件名 → 原始路径 / 原名 / 删除时间
+  // index.json 只是「还原到原处」的增强信息：丢了也能从文件名还原到根目录。
 
+  // 取 .trash 目录句柄（不存在就建：首次删除才创建，不预先在工作区里拉一个空目录）。
+  async function ensureTrashDirHandle(rootHandle) {
+    if (!rootHandle) return { ok: false, handle: null, reason: 'no-handle' };
+    try {
+      const handle = await rootHandle.getDirectoryHandle(TRASH_DIR, { create: true });
+      return { ok: true, handle: handle, reason: '' };
+    } catch (e) {
+      return { ok: false, handle: null, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+  }
+
+  async function readTrashIndex(rootHandle) {
+    const dirRes = await ensureTrashDirHandle(rootHandle);
+    if (!dirRes.ok) return { ok: false, entries: {}, reason: dirRes.reason };
+    try {
+      const fileHandle = await dirRes.handle.getFileHandle(TRASH_INDEX_NAME);
+      const file = await fileHandle.getFile();
+      return { ok: true, entries: parseTrashIndexText(await readFileText(file)), reason: '' };
+    } catch (e) {
+      // index.json 不存在（首次 / 被手删）= 空表；文件名里仍带原名，功能不受影响
+      return { ok: true, entries: {}, reason: '' };
+    }
+  }
+
+  // 索引写失败**不阻止删除**：文件已经在 .trash 里、能还原（只是会放回根目录）。
+  // 所以这里只返回成败给调用方 toast 一句，绝不回滚已经完成的移动。
+  async function writeTrashIndex(rootHandle, entries) {
+    if (!rootHandle) return false;
+    const dirRes = await ensureTrashDirHandle(rootHandle);
+    if (!dirRes.ok) return false;
+    try {
+      const fileHandle = await dirRes.handle.getFileHandle(TRASH_INDEX_NAME, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(JSON.stringify({ version: 1, entries: entries || {} }, null, 2));
+      await writable.close();
+      return true;
+    } catch (e) {
+      console.warn('[Markdown Viewer] 写入回收站索引失败', e);
+      return false;
+    }
+  }
+
+  // 读回收站目录：以**磁盘**为准（列出 .trash 下的真实文件），index.json 只补元数据。
+  // 这样即便用户手动往 .trash 里丢过文件，回收站视图也看得见（按文件名兜底还原）。
+  async function listTrashEntries(rootHandle) {
+    const dirRes = await ensureTrashDirHandle(rootHandle);
+    if (!dirRes.ok) return { ok: false, entries: [], reason: dirRes.reason };
+    const idx = await readTrashIndex(rootHandle);
+    const indexEntries = idx.entries || {};
+    const entries = [];
+    try {
+      const iterator = dirRes.handle.entries();
+      let item = await iterator.next();
+      while (!item.done) {
+        const name = item.value[0];
+        const handle = item.value[1];
+        if (handle.kind === 'file' && name !== TRASH_INDEX_NAME) {
+          let size = 0;
+          let modified = 0;
+          try {
+            const file = await handle.getFile();
+            size = file.size || 0;
+            modified = file.lastModified || 0;
+          } catch (e) {
+            // 读不到大小不影响「能不能还原」
+          }
+          const meta = indexEntries[name] || trashMetaFromName(name);
+          entries.push({
+            name: name,
+            originalPath: meta.originalPath || meta.originalName || name,
+            originalName: meta.originalName || baseName(meta.originalPath || name),
+            deletedAt: meta.deletedAt || modified || null,
+            size: size
+          });
+        }
+        item = await iterator.next();
+      }
+    } catch (e) {
+      return { ok: false, entries: entries, reason: 'error:' + (e && e.message ? e.message : String(e)) };
+    }
+    // 最近删除的排前面；同一秒内按回收站文件名倒序（文件名里带时间戳）
+    entries.sort(function (a, b) {
+      const da = Number(a.deletedAt) || 0;
+      const db = Number(b.deletedAt) || 0;
+      if (db !== da) return db - da;
+      return String(b.name).localeCompare(String(a.name));
+    });
+    return { ok: true, entries: entries, reason: '' };
+  }
+
+  // .trash 下不能有同名：同一秒删两个同名文件时要加序号（<时间戳>-2-a.md）
+  async function makeUniqueTrashName(trashDirHandle, originalName) {
+    const stamp = trashTimestamp();
+    let last = buildTrashName(originalName, stamp, 1);
+    for (let seq = 1; seq <= 999; seq++) {
+      const candidate = buildTrashName(originalName, stamp, seq);
+      last = candidate;
+      let exists = false;
+      try {
+        await trashDirHandle.getFileHandle(candidate);
+        exists = true;
+      } catch (e) {
+        exists = false;
+      }
+      if (!exists) return candidate;
+    }
+    return last;
+  }
+
+  // 从磁盘重读回收站条目（切到回收站页签 / 删除 / 还原 / 清空之后都走它）
+  async function refreshTrashEntries() {
+    if (!state.dirHandle || state.dirReadOnly) {
+      state.trashEntries = [];
+      return state.trashEntries;
+    }
+    const res = await listTrashEntries(state.dirHandle);
+    state.trashEntries = res.ok ? res.entries : [];
+    return state.trashEntries;
+  }
+
+  function formatTrashSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (Math.round(n / 102.4) / 10) + ' KB';
+    return (Math.round(n / 104857.6) / 10) + ' MB';
+  }
+
+  // 回收站视图（#trash-tree）。条目 = 原名 + 原目录 + 大小 + 「♻ 还原」。
+  // 行内按钮走事件委托（bindTrashEvents 只绑一次），这里只产 HTML。
+  function renderTrashPanel() {
+    const container = document.getElementById('trash-tree');
+    const countEl = document.getElementById('file-count');
+    const clearBtn = document.getElementById('btn-empty-trash');
+    const entries = state.trashEntries || [];
+    if (countEl) countEl.textContent = entries.length ? entries.length + ' 项' : '';
+    if (clearBtn) clearBtn.disabled = !entries.length;
+    if (!container) return;
+    const writable = !!(state.dirHandle && !state.dirReadOnly);
+    if (!entries.length) {
+      container.innerHTML = '<div class="empty-tip">' +
+        (writable
+          ? '回收站是空的。<br>删除的文件会先放到这里，可随时还原。'
+          : '回收站需要「打开文件夹」（可写目录）才能使用。<br>快照模式下浏览器不允许脚本重写目录。') +
+        '</div>';
+      return;
+    }
+    let html = '';
+    entries.forEach(function (entry) {
+      const display = entry.originalName || baseName(entry.name);
+      const dir = parentDirOf(entry.originalPath || '');
+      const sizeTip = formatTrashSize(entry.size);
+      html += '<li class="trash-item" data-trash-name="' + escapeHtml(entry.name) + '">' +
+        '<div class="trash-meta">' +
+          '<span class="trash-name" title="原路径：' + escapeHtml(entry.originalPath || '') + '">' + escapeHtml(display) + '</span>' +
+          '<span class="trash-sub">' + escapeHtml(dir || '根目录') + ' · ' + escapeHtml(sizeTip) + '</span>' +
+        '</div>' +
+        '<button class="trash-restore" type="button" title="还原到' + escapeHtml(dir ? '「' + dir + '」' : '根目录') + '">♻ 还原</button>' +
+      '</li>';
+    });
+    container.innerHTML = '<ul class="trash-list">' + html + '</ul>';
+  }
+
+  // 删除 = 移动到回收站。磁盘真的搬完之后才动列表（§6.26：要么都改、要么都不改）。
+  async function moveToTrash(path) {
+    const item = state.files.find(function (f) { return f.path === path; });
+    if (!item) return false;
+    // 快照模式 / 无句柄：浏览器不允许脚本重写用户选过的目录（§6.11 / §6.14 口径）
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法删除到回收站：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+    const trashDir = await ensureTrashDirHandle(state.dirHandle);
+    if (!trashDir.ok) {
+      toast('删除失败：' + describeDiskReason(trashDir.reason));
+      return false;
+    }
+    const trashName = await makeUniqueTrashName(trashDir.handle, item.name);
+    const fromDir = parentDirOf(item.path);
+    const res = await moveEntryOnDisk(state.dirHandle, fromDir, item.name, TRASH_DIR, trashName);
+    if (!res.ok) {
+      // 磁盘没动 → 列表一动不动
+      toast('删除失败：' + describeDiskReason(res.reason));
+      return false;
+    }
+
+    // 索引：还原要放回原目录，所以原始路径必须记下来
+    const idx = await readTrashIndex(state.dirHandle);
+    idx.entries[trashName] = {
+      originalPath: item.path,
+      originalName: item.name,
+      deletedAt: Date.now()
+    };
+    if (!(await writeTrashIndex(state.dirHandle, idx.entries))) {
+      toast('已移到回收站，但索引写入失败：还原时会放回根目录');
+    }
+
+    const wasCurrent = state.currentPath === path;
+    const pos = state.files.findIndex(function (f) { return f.path === path; });
+    if (pos >= 0) state.files.splice(pos, 1);
+    // 阅读现场：被删的那篇不能再被「上次读到」恢复出来（§6.23）
+    const rs = state.readingState || (state.readingState = { lastPath: null, scrollByPath: {} });
+    if (!rs.scrollByPath || typeof rs.scrollByPath !== 'object') rs.scrollByPath = {};
+    if (rs.lastPath === path) rs.lastPath = null;
+    if (Object.prototype.hasOwnProperty.call(rs.scrollByPath, path)) delete rs.scrollByPath[path];
+    saveReadingState();
+    if (state.searchTextCache) delete state.searchTextCache[path];
+
+    if (wasCurrent) {
+      // 删的正是当前文档：回欢迎页并**点名**删了哪个文件（不能静默跳走）。
+      // 正在整页编辑时必须一起关掉 —— 弹层内容属于一篇已被移走的文档，
+      // 再按 Ctrl+S 就会拿新路径写旧内容（§6.24 第 4 条最危险的那类 bug）。
+      if (isPageEditorOpen()) closePageEditorNow();
+      resetToWelcome();
+    } else {
+      renderTree();
+    }
+    toast('已删除「' + item.name + '」到回收站（可在「🗑️ 回收站」里还原）');
+    await refreshTrashEntries();
+    if (state.trashView) renderTrashPanel();
+    return true;
+  }
+
+  // 还原：放回原目录；原目录没了落根目录（并明说）；同名冲突用 `a (2).md`。
+  async function restoreFromTrash(trashName) {
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法还原：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+    const idx = await readTrashIndex(state.dirHandle);
+    const meta = idx.entries[trashName] || trashMetaFromName(trashName);
+    const originalName = meta.originalName || baseName(trashName);
+    const originalDir = trimDirPath(parentDirOf(meta.originalPath || originalName));
+
+    // 原目录还在吗？不在就落根目录 —— 宁可换个位置也不能「还原失败」
+    let targetDir = originalDir;
+    let dirNote = '';
+    try {
+      await getDirectoryHandleByPath(state.dirHandle, originalDir);
+    } catch (e) {
+      targetDir = '';
+      dirNote = '（原目录「' + (originalDir || '根目录') + '」已不存在，已还原到根目录）';
+    }
+
+    // 同名冲突：列表里有没有 + 磁盘上有没有，两者都要判（列表只是索引，磁盘才是事实）
+    let restoreName = '';
+    for (let seq = 1; seq <= 999; seq++) {
+      const candidate = buildRestoreName(originalName, seq);
+      const candidatePath = joinDirName(targetDir, candidate);
+      const listClash = (state.files || []).some(function (f) { return f.path === candidatePath; }) ||
+        (state.folders || []).some(function (d) { return d === candidatePath; });
+      if (listClash) continue;
+      let diskExists = false;
+      try {
+        const dirHandle = await getDirectoryHandleByPath(state.dirHandle, targetDir);
+        await dirHandle.getFileHandle(candidate);
+        diskExists = true;
+      } catch (e) {
+        diskExists = false;
+      }
+      if (diskExists) continue;
+      restoreName = candidate;
+      break;
+    }
+    if (!restoreName) {
+      toast('还原失败：目标目录下同名文件过多');
+      return false;
+    }
+
+    const res = await moveEntryOnDisk(state.dirHandle, TRASH_DIR, trashName, targetDir, restoreName);
+    if (!res.ok) {
+      toast('还原失败：' + describeDiskReason(res.reason));
+      return false;
+    }
+
+    // 索引里摘掉这一条
+    if (idx.entries[trashName]) {
+      delete idx.entries[trashName];
+      if (!(await writeTrashIndex(state.dirHandle, idx.entries))) {
+        console.warn('[Markdown Viewer] 还原后清理回收站索引失败');
+      }
+    }
+
+    // 回文档列表（只有可打开的类型才进列表；其它类型只回磁盘）
+    const restoredPath = joinDirName(targetDir, restoreName);
+    let listed = false;
+    if (isSupportedFile(restoreName)) {
+      try {
+        const dirHandle = await getDirectoryHandleByPath(state.dirHandle, targetDir);
+        const fileHandle = await dirHandle.getFileHandle(restoreName);
+        const file = await fileHandle.getFile();
+        state.files.push({ path: restoredPath, name: restoreName, file: file });
+        sortWorkspaceFiles();
+        listed = true;
+      } catch (e) {
+        console.warn('[Markdown Viewer] 还原后读取文件失败', e);
+      }
+    }
+    if (targetDir) state.expandedFolders.add(targetDir);
+    saveExpandedFolders();
+    renderTree();
+    await refreshTrashEntries();
+    if (state.trashView) renderTrashPanel();
+    toast('已还原「' + originalName + '」→ ' + (restoredPath || '根目录') + dirNote +
+      (listed ? '' : '（该类型不进入文档列表，文件已回到磁盘）'));
+    return true;
+  }
+
+  // 清空回收站 = **不可恢复**：调用方必须先过「两步放弃」（§6.24 口径，不用 window.confirm）。
+  // 这里只负责「真的删」，不负责确认 —— 确认状态放在 UI 层（bindTrashEvents）。
+  async function emptyTrash() {
+    if (!state.dirHandle || state.dirReadOnly) {
+      toast('快照模式无法清空回收站：请用「打开文件夹」重新授权后再试');
+      return false;
+    }
+    const listing = await listTrashEntries(state.dirHandle);
+    const count = listing.entries.length;
+    try {
+      await state.dirHandle.removeEntry(TRASH_DIR, { recursive: true });
+    } catch (e) {
+      if (e && e.name === 'NotFoundError') {
+        // 已经被别处删掉了：当成成功，只把列表清空
+        state.trashEntries = [];
+        renderTrashPanel();
+        toast('回收站本来就是空的');
+        return true;
+      }
+      toast('清空回收站失败：' + (e && e.message ? e.message : '未知错误'));
+      return false;
+    }
+    state.trashEntries = [];
+    renderTrashPanel();
+    toast('已清空回收站（永久删除 ' + count + ' 个文件）');
+    return true;
+  }
   function renderTree() {
     const container = document.getElementById('file-tree');
     const searchResultsEl = document.getElementById('search-results');
     const emptyTip = document.getElementById('empty-tip');
-    const countEl = document.getElementById('file-count');
+    // 回收站页签下 #file-count 显示的是「N 项」（renderTrashPanel 写的）：
+    // 这里若再按文件数覆盖，切到回收站后计数会显示成「N 个文件」，与面板内容对不上。
+    const countEl = state.trashView ? null : document.getElementById('file-count');
 
     // 全文搜索：有（可能为空）行级结果时渲染搜索结果面板
     const inContentResults = state.searchMode === 'content' && state.contentSearchResults !== null;
@@ -2751,9 +3192,11 @@
       // 额外标出其中的标题命中数，让「标题也参与搜索」一眼可见
       const headingCount = state.contentSearchResults.filter(function (r) { return r.isHeading; }).length;
       const headingTip = headingCount ? '（含 ' + headingCount + ' 条标题）' : '';
-      countEl.textContent = n
-        ? (state.contentSearchTruncated ? n + '+ 条结果' : n + ' 条结果') + headingTip
-        : '';
+      if (countEl) {
+        countEl.textContent = n
+          ? (state.contentSearchTruncated ? n + '+ 条结果' : n + ' 条结果') + headingTip
+          : '';
+      }
       return;
     }
 
@@ -2770,7 +3213,7 @@
     const extraFolders = state.search ? [] : (state.folders || []);
     const hasAnyNode = filtered.length > 0 || extraFolders.length > 0;
 
-    countEl.textContent = filtered.length ? filtered.length + ' 个文件' : '';
+    if (countEl) countEl.textContent = filtered.length ? filtered.length + ' 个文件' : '';
     if (!hasAnyNode) {
       container.innerHTML = '';
       emptyTip.style.display = '';
@@ -3043,6 +3486,8 @@
     let truncated = false;
 
     for (const item of state.files) {
+      // 回收站（v1.1.42）：已删除的内容不参与搜索（索引层已过滤，这里双保险）
+      if (isTrashPath(item.path)) continue;
       if (results.length >= CONTENT_SEARCH_MAX_RESULTS) { truncated = true; break; }
       let text;
       try {
@@ -3143,18 +3588,29 @@
     scheduleOutlineActiveUpdate();
   }
 
+  // 侧栏页签（v1.1.42 起三个：文档列表 / 当前大纲 / 回收站）。
+  // 三块 panel 的显隐、标题与 page 状态必须**一起**切 —— 漏一个就会出现「两个 panel 都显示」或
+  // 「切过去了但什么都没有」，所以这是唯一入口（bindSidebarMenuEvents 的通用 .sidebar-tab 循环也走这里）。
   function setSidebarTab(tab) {
     state.sidebarTab = tab;
+    state.trashView = tab === 'trash';
     const filesPanel = document.getElementById('files-panel');
     const outlinePanel = document.getElementById('outline-panel');
+    const trashPanel = document.getElementById('trash-panel');
     const title = document.getElementById('sidebar-title');
     document.querySelectorAll('.sidebar-tab').forEach(function (btn) {
       btn.classList.toggle('active', btn.getAttribute('data-sidebar-tab') === tab);
     });
     if (filesPanel) filesPanel.hidden = tab !== 'files';
     if (outlinePanel) outlinePanel.hidden = tab !== 'outline';
-    if (title) title.textContent = tab === 'files' ? '文档列表' : '当前大纲';
+    if (trashPanel) trashPanel.hidden = tab !== 'trash';
+    if (title) title.textContent = tab === 'files' ? '文档列表' : (tab === 'outline' ? '当前大纲' : '回收站');
     if (tab === 'outline') renderOutline();
+    // 切回文档列表要重画一次：回收站面板会改写 #file-count（「N 项」），
+    // 不重画的话 n 个文件会一直显示成「N 项」。
+    if (tab === 'files') renderTree();
+    // 回收站是用**磁盘**当事实来源：每次切进来都重读一遍（可能被别的窗口/手改过）
+    if (tab === 'trash') refreshTrashEntries().then(renderTrashPanel);
   }
 
   function updateSidebarHandle() {
@@ -7510,10 +7966,17 @@
     const moveHtml = o.canMove
       ? menuItemHtml('ctx-move', '📦 移动到…', !!o.moveDenied, o.moveDenied ? deniedTitle : '')
       : '';
+    // 删除（v1.1.42）与「从列表移除」是**两件事**，各有独立布尔（§6.10）：
+    //   · 删除到回收站 = 真的动磁盘（移到 .trash/），快照模式下不可用 → 置灰；
+    //   · 从列表移除 = 只改内存列表（文件仍在磁盘上），任何模式都能用。
+    // 用同一个布尔串起来会造成「A 功能被关掉，B 功能跟着消失」那类难反推的 bug。
+    const trashHtml = o.canTrash
+      ? menuItemHtml('ctx-trash', '🗑️ 删除到回收站', !!o.trashDenied, o.trashDenied ? deniedTitle : '')
+      : '';
     const removeHtml = o.canRemoveFromList
       ? '<button id="ctx-remove" class="context-menu-item ctx-danger">🗑️ 从列表移除</button>'
       : '';
-    return joinMenuGroups([createHtml, copyHtml + renameHtml, moveHtml, removeHtml]);
+    return joinMenuGroups([createHtml, copyHtml + renameHtml, moveHtml, trashHtml + removeHtml]);
   }
 
   // 目录项的右键菜单：只有「在这个目录下新建」与「把这个目录里的文件移走」——
@@ -7917,6 +8380,8 @@
          snapshot.files.length + snapshot.images.length < SNAPSHOT_MAX_FILES; i++) {
       if (total >= SNAPSHOT_MAX_TOTAL_BYTES) break;
       const item = items[i];
+      // 回收站（v1.1.42）：不要写进浏览器缓存快照，否则下次从缓存恢复时又冒出来
+      if (isTrashPath(item.path)) continue;
       // 目录只存路径（没有内容可读），让缓存快照也能显示空目录
       if (item.dir) {
         snapshot.dirs.push({ path: item.path, name: item.name });
@@ -7984,6 +8449,7 @@
     const files = [];
     const imageMap = {};
     (snapshot.files || []).forEach(function (s) {
+      if (isTrashPath(s.path)) return;   // 旧版本快照可能混进 .trash（v1.1.42 起挡掉）
       if (!isSupportedFile(s.name)) return;
       try {
         const file = new File([s.content], s.name, { type: 'text/markdown' });
@@ -7993,6 +8459,7 @@
       }
     });
     (snapshot.images || []).forEach(function (s) {
+      if (isTrashPath(s.path)) return;
       try {
         imageMap[s.path] = s.dataUrl; // data URL 可直接作为 img src
       } catch (e) {
@@ -8007,7 +8474,7 @@
     // 空目录（v1.1.39）：快照里显式存了路径，文件路径反推不出来
     state.folders = (snapshot.dirs || []).map(function (d) {
       return trimDirPath(d && d.path ? d.path : d);
-    }).filter(Boolean);
+    }).filter(function (d) { return d && !isTrashPath(d); });
     renderTree();
     if (files.length > 0) {
       resetToWelcome(); // 不自动打开第一篇，回到欢迎界面由用户点击
@@ -8051,6 +8518,13 @@
     while (!item.done) {
       const name = item.value[0];
       const handle = item.value[1];
+      // 回收站（v1.1.42）：.trash 目录**整枝跳过** —— 它不属于文档工作区。
+      // 在这里过滤而不是逐个消费方过滤：wrapped 是所有索引逻辑的共同上游，
+      // 漏一个消费方（快照 / 重载 / 搜索）就会让「已删除」的文件重新出现。
+      if (handle.kind === 'directory' && isTrashPath(basePath ? basePath + '/' + name : name)) {
+        item = await iterator.next();
+        continue;
+      }
       const path = basePath ? basePath + '/' + name : name;
       if (handle.kind === 'file') {
         const file = await handle.getFile();
@@ -8314,6 +8788,8 @@
     const imageMap = {};
     const dirs = [];
     wrapped.forEach(function (item) {
+      // 回收站（v1.1.42）：重载后 .trash 里的文件不该回到文档列表
+      if (isTrashPath(item.path)) return;
       // 目录条目（dir: true）：只用来补出空目录，别让它被当成「名字像 .md 的目录」
       if (item.dir) {
         const dirPath = trimDirPath(item.path);
@@ -9541,6 +10017,7 @@
     bindSettingsSectionEvents(); // 设置抽屉：分组折叠（记 localStorage）+ PDF 区首次展开时刷预览
     bindSidebarEvents();
     bindSidebarMenuEvents();
+    bindTrashEvents(); // 回收站（v1.1.42）：还原 / 两步确认清空
     bindContentMenuEvents();
     bindContentJumpEvents();
     bindCodeToolbarEvents(); // 代码块工具条（v1.1.40）：复制 / 折行（事件委托）
@@ -10544,10 +11021,16 @@
           return buildFileMenuHtml({
             canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
             canRename: true,
-            canRemoveFromList: true,
+            // 删除（v1.1.42）：删除 = 移到 .trash/ 回收站，必须真的能写盘，所以与新建/移动同一条判据。
+            // 快照模式下入口**置灰**并写明原因（§6.4 / §6.11：宁可显示置灰项，也不要让功能消失）。
+            canTrash: true,
+            // 「从列表移除」只剩快照模式一条路：那里磁盘写不了，至少允许把它从当前列表摘掉。
+            // 有句柄时不做「假删」—— 用户要的是删除，给他真删（进回收站）而不是骗他文件没了。
+            canRemoveFromList: !w.render,
             canCreate: w.render,
             canMove: w.render,
             createDenied: w.denied,
+            trashDenied: w.denied,
             moveDenied: w.denied,
             deniedTitle: w.title
           });
@@ -10670,7 +11153,15 @@
             showRenameDialog(item, function (newName) {
               if (newName) renameFile(item.path, newName);
             });
+          } else if (id === 'ctx-trash') {
+            // 删除 = 移动到 .trash/（不真删）；回欢迎页 / 清阅读现场 / toast 全在 moveToTrash 里统一处理
+            moveToTrash(item.path).catch(function (err) {
+              console.error('[Markdown Viewer] 删除失败', err);
+              toast('删除失败：' + (err && err.message ? err.message : '未知错误'));
+            });
           } else if (id === 'ctx-remove') {
+            // 「从列表移除」是快照模式下的唯一出口：浏览器不允许脚本重写用户选过的目录（§6.11），
+            // 磁盘删不了，但至少能把它从当前列表里摘掉。有句柄时请用「删除到回收站」。
             var idx = state.files.findIndex(function (f) { return f.path === target.path; });
             if (idx < 0) return;
             var removed = state.files.splice(idx, 1)[0];
@@ -10681,7 +11172,7 @@
               document.title = 'Markdown Viewer';
             }
             renderTree();
-            toast('已移除：' + removed.name + '（剩余 ' + state.files.length + ' 个文件）');
+            toast('已移除「' + removed.name + '」（剩余 ' + state.files.length + ' 个文件）');
           }
         });
       }
@@ -10700,6 +11191,76 @@
         hideCtxMenu();
       });
 
+  }
+
+  // 回收站面板的事件绑定（v1.1.42）。只在启动时绑一次：条目整块重建（innerHTML），
+  // 所以「♻ 还原」按钮走**事件委托**；清空按钮是 index.html 的常驻节点。
+  //
+  // 清空 = 唯一**不可恢复**的操作，按项目口径走「两步放弃」（§6.24）：
+  // 第一次点击只把按钮改成「⚠ 确认清空」并 toast 解释后果，第二次才真删。
+  // 不用 window.confirm；armed 状态 4 秒后自动复位，切走页签也复位 ——
+  // 避免「随手点了一下、过一会儿又随手点了一下」就把文件永久删掉。
+  function bindTrashEvents() {
+    var emptyArmed = false;
+    var emptyTimer = null;
+    var clearBtn = document.getElementById('btn-empty-trash');
+    var trashTree = document.getElementById('trash-tree');
+
+    function disarmEmpty() {
+      emptyArmed = false;
+      if (emptyTimer) { clearTimeout(emptyTimer); emptyTimer = null; }
+      if (clearBtn) {
+        clearBtn.classList.remove('is-armed');
+        clearBtn.textContent = '🗑️ 清空回收站';
+      }
+    }
+
+    if (trashTree) {
+      trashTree.addEventListener('click', function (e) {
+        var restoreBtn = e.target.closest('.trash-restore');
+        if (!restoreBtn) return;
+        var item = restoreBtn.closest('.trash-item');
+        var trashName = item ? item.getAttribute('data-trash-name') : null;
+        if (!trashName) return;
+        restoreBtn.disabled = true;
+        restoreFromTrash(trashName).then(function (done) {
+          // 成功时整块已重渲染（按钮节点没了）；失败要把按钮放回去，否则这一条就再也点不动
+          if (!done) restoreBtn.disabled = false;
+        }).catch(function (err) {
+          console.error('[Markdown Viewer] 还原失败', err);
+          toast('还原失败：' + (err && err.message ? err.message : '未知错误'));
+          restoreBtn.disabled = false;
+        });
+      });
+    }
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        if (clearBtn.disabled) return;
+        if (!emptyArmed) {
+          emptyArmed = true;
+          clearBtn.classList.add('is-armed');
+          clearBtn.textContent = '⚠ 确认清空（不可恢复）';
+          toast('清空回收站会**永久删除**里面的全部文件，且无法撤销。再点一次确认。');
+          if (emptyTimer) clearTimeout(emptyTimer);
+          emptyTimer = setTimeout(disarmEmpty, 4000);
+          return;
+        }
+        disarmEmpty();
+        clearBtn.disabled = true;
+        emptyTrash().catch(function (err) {
+          console.error('[Markdown Viewer] 清空回收站失败', err);
+          toast('清空回收站失败：' + (err && err.message ? err.message : '未知错误'));
+        });
+      });
+    }
+
+    // 切走回收站页签就复位确认态：改用其它页签后再回来，第一次点击必须仍只是「武装」
+    document.querySelectorAll('.sidebar-tab').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.getAttribute('data-sidebar-tab') !== 'trash') disarmEmpty();
+      });
+    });
   }
 
   // 正文右键菜单：复制 / 编辑 / 插入 / 缩进 / 删除
@@ -11747,7 +12308,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.41)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.42)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

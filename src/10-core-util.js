@@ -57,6 +57,87 @@
     return d ? d + '/' + String(name == null ? '' : name) : String(name == null ? '' : name);
   }
 
+  // ---------- 回收站路径规则（v1.1.42） ----------
+  // 「删除」不是真删：文件被移到工作区根的 .trash/ 目录，可随时还原。
+  //   · 回收站文件名：<时间戳>-<原名>（同名冲突时序号插在时间戳之后：<时间戳>-2-<原名>）
+  //   · 原始路径记在 .trash/index.json（文件名只保留原名，保持可读）
+  //   · .trash/ 永远不出现在文件树 / 全文搜索 / 目录候选里 —— isTrashPath 是唯一判据
+  const TRASH_DIR = '.trash';
+  const TRASH_INDEX_NAME = 'index.json';
+
+  // 判据是「路径里**任意一级**叫 .trash」而不是只看根前缀：
+  //   · 本应用自己的回收站在工作区根（`.trash/a.md`）；
+  //   · 但兼容模式（<input webkitdirectory>）下用户选中目录的 webkitRelativePath 会带上
+  //     选中目录名（`笔记/.trash/a.md`），只看前缀就漏了 → 回收站内容照样混进文件树 / 全文搜索。
+  // .trash 约定为隐藏目录（与 .git 同口径），任何层级都不进文档列表。
+  function isTrashPath(path) {
+    const p = String(path == null ? '' : path).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!p) return false;
+    const parts = p.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === TRASH_DIR) return true;
+    }
+    return false;
+  }
+
+  // 回收站内的条目路径：`<时间戳>-<原名>`（不带 .trash/ 前缀，句柄层用它）
+  function trashPathOf(trashName) {
+    return TRASH_DIR + '/' + String(trashName == null ? '' : trashName);
+  }
+
+  function pad2(n) {
+    n = Number(n) || 0;
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  // 本地时间戳（YYYYMMDD-HHmmss）：人类可读，且按名字排序即按删除时间排序
+  function trashTimestamp(date) {
+    const d = date || new Date();
+    return String(d.getFullYear()) + pad2(d.getMonth() + 1) + pad2(d.getDate()) +
+      '-' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+  }
+
+  // 回收站里的文件名。seq > 1 时序号插在**时间戳之后**（不是接在原名末尾）：
+  // 这样 parseTrashName 仍能还原出完整原名。
+  function buildTrashName(originalName, stamp, seq) {
+    const name = baseName(originalName) || 'file';
+    const prefix = String(stamp == null ? '' : stamp) || trashTimestamp();
+    const n = Number(seq) >= 2 ? Math.floor(Number(seq)) : 1;
+    return prefix + (n > 1 ? '-' + n : '') + '-' + name;
+  }
+
+  function parseTrashName(trashName) {
+    const m = /^(\d{8}-\d{6})(?:-(\d+))?-(.+)$/.exec(String(trashName == null ? '' : trashName));
+    if (!m) return null;
+    return { stamp: m[1], seq: m[2] ? Number(m[2]) : 1, originalName: m[3] };
+  }
+
+  // 没有 index.json 时的兜底元数据：还原到根目录、用文件名里的原名
+  function trashMetaFromName(trashName) {
+    const parsed = parseTrashName(trashName);
+    const name = parsed ? parsed.originalName : baseName(trashName);
+    return { originalPath: name, originalName: name, deletedAt: null };
+  }
+
+  function parseTrashIndexText(text) {
+    try {
+      const parsed = JSON.parse(String(text == null ? '' : text));
+      const entries = parsed && parsed.entries;
+      return entries && typeof entries === 'object' ? entries : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  // 还原时的同名冲突处理：`a.md` → `a (2).md`（插在扩展名之前，不破坏文件类型）
+  function buildRestoreName(name, seq) {
+    const base = baseName(name) || 'file';
+    const n = Number(seq) >= 2 ? Math.floor(Number(seq)) : 1;
+    if (n === 1) return base;
+    const dot = base.lastIndexOf('.');
+    return dot > 0 ? base.slice(0, dot) + ' (' + n + ')' + base.slice(dot) : base + ' (' + n + ')';
+  }
+
   // 返回该文件应使用的代码块语言；Markdown 或未识别的类型返回 ''
   function getFileLang(nameOrPath) {
     const base = baseName(nameOrPath).toLowerCase();

@@ -2879,10 +2879,17 @@
     const moveHtml = o.canMove
       ? menuItemHtml('ctx-move', '📦 移动到…', !!o.moveDenied, o.moveDenied ? deniedTitle : '')
       : '';
+    // 删除（v1.1.42）与「从列表移除」是**两件事**，各有独立布尔（§6.10）：
+    //   · 删除到回收站 = 真的动磁盘（移到 .trash/），快照模式下不可用 → 置灰；
+    //   · 从列表移除 = 只改内存列表（文件仍在磁盘上），任何模式都能用。
+    // 用同一个布尔串起来会造成「A 功能被关掉，B 功能跟着消失」那类难反推的 bug。
+    const trashHtml = o.canTrash
+      ? menuItemHtml('ctx-trash', '🗑️ 删除到回收站', !!o.trashDenied, o.trashDenied ? deniedTitle : '')
+      : '';
     const removeHtml = o.canRemoveFromList
       ? '<button id="ctx-remove" class="context-menu-item ctx-danger">🗑️ 从列表移除</button>'
       : '';
-    return joinMenuGroups([createHtml, copyHtml + renameHtml, moveHtml, removeHtml]);
+    return joinMenuGroups([createHtml, copyHtml + renameHtml, moveHtml, trashHtml + removeHtml]);
   }
 
   // 目录项的右键菜单：只有「在这个目录下新建」与「把这个目录里的文件移走」——

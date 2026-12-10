@@ -105,6 +105,8 @@
          snapshot.files.length + snapshot.images.length < SNAPSHOT_MAX_FILES; i++) {
       if (total >= SNAPSHOT_MAX_TOTAL_BYTES) break;
       const item = items[i];
+      // 回收站（v1.1.42）：不要写进浏览器缓存快照，否则下次从缓存恢复时又冒出来
+      if (isTrashPath(item.path)) continue;
       // 目录只存路径（没有内容可读），让缓存快照也能显示空目录
       if (item.dir) {
         snapshot.dirs.push({ path: item.path, name: item.name });
@@ -172,6 +174,7 @@
     const files = [];
     const imageMap = {};
     (snapshot.files || []).forEach(function (s) {
+      if (isTrashPath(s.path)) return;   // 旧版本快照可能混进 .trash（v1.1.42 起挡掉）
       if (!isSupportedFile(s.name)) return;
       try {
         const file = new File([s.content], s.name, { type: 'text/markdown' });
@@ -181,6 +184,7 @@
       }
     });
     (snapshot.images || []).forEach(function (s) {
+      if (isTrashPath(s.path)) return;
       try {
         imageMap[s.path] = s.dataUrl; // data URL 可直接作为 img src
       } catch (e) {
@@ -195,7 +199,7 @@
     // 空目录（v1.1.39）：快照里显式存了路径，文件路径反推不出来
     state.folders = (snapshot.dirs || []).map(function (d) {
       return trimDirPath(d && d.path ? d.path : d);
-    }).filter(Boolean);
+    }).filter(function (d) { return d && !isTrashPath(d); });
     renderTree();
     if (files.length > 0) {
       resetToWelcome(); // 不自动打开第一篇，回到欢迎界面由用户点击
@@ -239,6 +243,13 @@
     while (!item.done) {
       const name = item.value[0];
       const handle = item.value[1];
+      // 回收站（v1.1.42）：.trash 目录**整枝跳过** —— 它不属于文档工作区。
+      // 在这里过滤而不是逐个消费方过滤：wrapped 是所有索引逻辑的共同上游，
+      // 漏一个消费方（快照 / 重载 / 搜索）就会让「已删除」的文件重新出现。
+      if (handle.kind === 'directory' && isTrashPath(basePath ? basePath + '/' + name : name)) {
+        item = await iterator.next();
+        continue;
+      }
       const path = basePath ? basePath + '/' + name : name;
       if (handle.kind === 'file') {
         const file = await handle.getFile();
@@ -502,6 +513,8 @@
     const imageMap = {};
     const dirs = [];
     wrapped.forEach(function (item) {
+      // 回收站（v1.1.42）：重载后 .trash 里的文件不该回到文档列表
+      if (isTrashPath(item.path)) return;
       // 目录条目（dir: true）：只用来补出空目录，别让它被当成「名字像 .md 的目录」
       if (item.dir) {
         const dirPath = trimDirPath(item.path);
