@@ -169,6 +169,40 @@
     return btn;
   }
 
+  // 复制前剥掉 shell 提示符（v1.1.43）。从命令行记录里拷命令时每行都顶着 `$ `，
+  // 粘到终端里要逐行删 —— 这里在**复制**这一步清掉，渲染与 code.textContent 一律不动。
+  //
+  // 三条口径（与 TASKLIST 一致，别自己加「聪明」的猜测）：
+  //   · 只认**列 0**：行首就是 `$` 才算提示符。缩进里的 `$`（如 `    $var`）是源码，不动。
+  //   · 行首 `$` + 恰好一个空格/制表符 → 去掉 `$` 与那一个空白，其余逐字节保留
+  //     （后续缩进、行尾空格都不碰：`$   ls -l` → `  ls -l`）。
+  //   · 行首只有 `$`（行尾即结束）→ 整行去掉，不留空行；`$ ` 后跟空白的行同口径（去掉整行）。
+  //   · `#` 不处理：bash 里它同时是注释符与 root 提示符，无法区分，宁可不动。
+  function stripShellPromptLines(text) {
+    const src = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+    const out = [];
+    src.split('\n').forEach(function (line) {
+      // `$` 后必须紧跟一个空白（或行尾）：`$PATH` / `$$` / `$(` 都是真正的 shell 语法
+      if (line.charAt(0) === '$' && (line.length === 1 || line.charAt(1) === ' ' || line.charAt(1) === '\t')) {
+        const rest = line.slice(2);
+        if (rest.replace(/[ \t]+$/, '') === '') return;   // 纯提示符行：整行去掉（不产出空行）
+        out.push(rest);
+        return;
+      }
+      out.push(line);
+    });
+    return out.join('\n');
+  }
+
+  // 按语言决定要不要剥提示符：只对 bash 生效（normalizeFenceLang 已把
+  // sh / shell / zsh / ksh / console / terminal 都归一到 bash）。
+  // 其它语言（python / json / text / conf …）原样返回 —— 绝不做「跨语言剥 `$`」这种猜测。
+  function copyCodeTextFor(codeEl) {
+    const text = codeEl ? (codeEl.textContent == null ? '' : String(codeEl.textContent)) : '';
+    if (codeToolbarLangLabel(codeEl) !== 'bash') return text;
+    return stripShellPromptLines(text);
+  }
+
   function buildCodeToolbar(pre) {
     const codeEl = pre.querySelector('code');
     if (!codeEl) return null;
@@ -185,7 +219,7 @@
     // 与「低调的工具条」不协调；按钮用途由 title 说明，去掉图标不损失信息。
     // （折行按钮的 ⇄ 是普通符号字形、不是 emoji，保留以区分「开关状态」。）
     const copyBtn = makeCodeToolbarBtn('copy', '复制');
-    copyBtn.title = '复制这段代码（读 code.textContent，与源码逐字节一致）';
+    copyBtn.title = '复制这段代码（读 code.textContent；bash 块会去掉行首的「$ 」提示符）';
     bar.appendChild(copyBtn);
 
     const wrapBtn = makeCodeToolbarBtn('wrap', '');

@@ -26,12 +26,17 @@ function grab(name) {
   return src.slice(i, j);
 }
 
+// v1.1.43：Esc 已并入键盘层栈 —— 表格面板的 Esc 由 handleEscapeKey() 经 layerStack 分发，
+// 所以桩里也必须真实运行层栈的那几个函数（否则测的就不是线上那条路径了）。
+const LAYER_FN_NAMES = ['layerIndex', 'pushLayer', 'popLayer', 'topLayer', 'handleEscapeKey'];
 const FN_NAMES = ['cutRowSegments', 'cutRowCells', 'isTableSourceLine', 'findTableLineRange',
   'splitCellPad', 'startEditTableCells', 'startEditTableSource',
   // v1.1.36：加行 / 删行、加列 / 删列 的纯函数（结构操作只走它，测试必须直接压它）
   'applyTableStructOp'];
 const fns = {};
 FN_NAMES.forEach((n) => { fns[n] = grab(n); });
+const layerFns = {};
+LAYER_FN_NAMES.forEach((n) => { layerFns[n] = grab(n); });
 
 // ---- 最小 DOM 桩 ----
 function makeText(v) { return { nodeType: 3, nodeValue: v, childNodes: [], parentNode: null }; }
@@ -185,7 +190,9 @@ function makeSandbox(initialText) {
     document_el: () => {}
   };
   ctx.focusEditorAtStart = () => {};
-  let body = FN_NAMES.map((n) => fns[n]).join('\n');
+  let body = FN_NAMES.map((n) => fns[n]).join('\n') +
+    '\n' + LAYER_FN_NAMES.map((n) => layerFns[n]).join('\n') +
+    '\nconst layerStack = [];\n';
   if (REVERSE) {
     // 故意：写回时丢掉该格两侧空格（格式要逐字节保留，测试必须因此失败）
     body = body.split("const lead = pad.lead;").join("const lead = '';");
@@ -200,7 +207,9 @@ function makeSandbox(initialText) {
       'if (ch.nodeType === 3) out.push(ch); else if (ch.nodeType === 1) { const sub = directTextNodes(ch); for (let q = 0; q < sub.length; q++) out.push(sub[q]); }'
     );
   }
-  const exports_ = FN_NAMES.map((n) => '__api.' + n + ' = ' + n + ';').join(String.fromCharCode(10));
+  const exports_ = FN_NAMES.concat(LAYER_FN_NAMES).map((n) => '__api.' + n + ' = ' + n + ';').join(String.fromCharCode(10)) +
+    String.fromCharCode(10) + '__api.layerStackSize = function () { return layerStack.length; };' +
+    String.fromCharCode(10) + '__api.layerNames = function () { return layerStack.map(function (l) { return l.name; }); };';
   const script = 'var __api = {};' + String.fromCharCode(10) + body + String.fromCharCode(10) + exports_;
   vm.createContext(ctx);
   vm.runInContext(script, ctx, { filename: 'table-cells.js' });
@@ -209,6 +218,12 @@ function makeSandbox(initialText) {
 
 function fire(rec, listeners, type, ev) {
   listeners.filter((l) => l.type === type).forEach((l) => l.fn(ev));
+}
+
+// v1.1.43：Esc 的唯一入口是层栈（document 级只有一个 keydown 监听）。
+// 表格面板的 Esc 现在经由 handleEscapeKey() → 栈顶 close()，所以测试必须走同一条路径。
+function pressEsc(sb) {
+  sb.api.handleEscapeKey({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
 }
 
 // ------------------------------------------------------------------
@@ -327,7 +342,9 @@ const SRC1 = [
   api.startEditTableCells(table);
   const tds = table.querySelectorAll('td[data-col]');
   tds[0].childNodes[0].nodeValue = '改了';
-  fire(rec, documentListeners, 'keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  eq('进编辑时表格面板已入栈', api.layerNames().join(','), 'table-cells');
+  pressEsc({ api });
+  eq('一次 Esc 清空该层', api.layerStackSize(), 0);
   eq('Esc 不写源码', rec.applied.length, 0);
   eq('Esc 后已重渲染还原', rec.rendered, 1);
   eq('Esc 后监听已清理', documentListeners.length, 0);

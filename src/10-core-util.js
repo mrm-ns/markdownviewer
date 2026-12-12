@@ -195,6 +195,58 @@
     el._timer = setTimeout(function () { el.classList.remove('show'); }, 2200);
   }
 
+  // ---------- 键盘层栈：Esc 的唯一入口（v1.1.43） ----------
+  // 为什么有这一层：改动前有 20 处 addEventListener('keydown')、22 处 Escape 分支，
+  // 每加一个弹层都得去**别的**处理器里手写一句 `if (isPageEditorOpen()) return;` 让位
+  // （§6.24 已真实回归过「一次 Esc 连关两层」：stopPropagation 挡不住同一节点上的兄弟监听）。
+  // 现在「Esc 该关谁」只由这一张栈决定：
+  //   · 弹层在自己的 openXxx() 里 pushLayer(名字, close)，在 closeXxx() 里 popLayer(名字)；
+  //   · 唯一的 document 级 Esc 监听 handleEscapeKey() 只看**栈顶**，只调它的 close()；
+  //   · close() 真正关掉那一层之后自己 pop —— 所以「需要二次确认」的层
+  //     （整页编辑的丢弃确认）可以只消费这次 Esc 而**不**退出栈，一次 Esc 永远只影响一层。
+  // 名字是字面量字符串（'settings-drawer' / 'page-editor' / 'file-menu' …）；
+  // 同一层重复 push 只保留一份并移到栈顶（幂等：重复打开不该叠出两层）。
+  const layerStack = [];
+
+  function layerIndex(name) {
+    for (let i = layerStack.length - 1; i >= 0; i--) {
+      if (layerStack[i].name === name) return i;
+    }
+    return -1;
+  }
+
+  function pushLayer(name, close) {
+    const i = layerIndex(name);
+    if (i >= 0) layerStack.splice(i, 1);   // 已在栈里：先摘掉再压到栈顶（重新打开 = 最新一层）
+    layerStack.push({ name: name, close: close });
+  }
+
+  function popLayer(name) {
+    const i = layerIndex(name);
+    if (i >= 0) layerStack.splice(i, 1);
+  }
+
+  function topLayer() {
+    return layerStack.length ? layerStack[layerStack.length - 1] : null;
+  }
+
+  // 唯一的 document 级 Esc 监听。**它自己不 pop** —— 由各层的 closeXxx() 决定
+  // （这正是「二次确认」能成立的原因：确认那一按只消费 Esc，层还留着）。
+  // 栈空时什么都不做：保留浏览器默认行为，与改动前一致。
+  function handleEscapeKey(event) {
+    if (!event || event.key !== 'Escape') return;
+    const top = topLayer();
+    if (!top) return;
+    event.preventDefault();
+    event.stopPropagation();
+    top.close();
+  }
+
+  // 由 bindEvents() 调**一次**（见 60-ui-init.js）。不要在各弹层里再各挂一份 Esc 监听。
+  function bindEscapeLayerStack() {
+    document.addEventListener('keydown', handleEscapeKey);
+  }
+
   function download(filename, text, mime) {
     const blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);

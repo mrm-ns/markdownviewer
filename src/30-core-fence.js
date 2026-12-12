@@ -226,6 +226,9 @@
       // 某些环境不支持 setSelectionRange，忽略
     }
     textarea.scrollTop = 0;
+    // v1.1.43 层栈：Esc 交给 requestClosePageEditor() —— 它内含「二次确认丢弃」，
+    // 所以第一次 Esc 只武装 stage、**不退出栈**（一按只影响一层，正是这里要的行为）。
+    pushLayer('page-editor', requestClosePageEditor);
   }
 
   // 真正关闭（丢弃内存里的编辑内容）。所有关闭路径最终都走这里，避免有的路径忘了清状态。
@@ -244,6 +247,7 @@
     }
     document.body.classList.remove('page-editor-open');
     updatePageEditorStatus();
+    popLayer('page-editor');
   }
 
   // 取消 / ✕ / Esc 的唯一入口：**有未保存修改时不直接丢**，第一次只「武装」丢弃，

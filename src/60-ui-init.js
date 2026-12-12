@@ -66,6 +66,9 @@
   }
 
   function bindEvents() {
+    // Esc 层栈（v1.1.43）：**唯一**的 document 级 keydown 监听。
+    // 必须最先绑：later 绑定的子域若还留着 Esc 分支就会抢先响应（现已全部清空）。
+    bindEscapeLayerStack();
     bindFileOpenEvents();
     bindThemeDrawerEvents();
     bindReadingSettingsEvents(); // 设置抽屉：阅读与显示（字号/注释斜体/图片背景）
@@ -138,25 +141,17 @@
         savePageEditor();
         return;
       }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        requestClosePageEditor();
-      }
+      // Esc 不在这里处理：v1.1.43 起统一交给 layerStack 的唯一 document 级监听
+      // （弹层打开时它已在栈顶，一次 Esc 只关它；textarea 里的 keydown 会冒泡到 document）。
     });
     // document 级兜底（只在弹层打开时生效）：焦点落在「保存 / 取消 / ✕」按钮上时，
-    // textarea 上的 keydown 收不到事件 —— Ctrl+S 仍要能保存，Esc 仍要能取消。
+    // textarea 上的 keydown 收不到事件 —— Ctrl+S 仍要能保存。
+    // （Esc 已不需要这里兜底：layerStack 的监听本来就在 document 上，与焦点无关。）
     document.addEventListener('keydown', function (e) {
       if (!isPageEditorOpen()) return;
       if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         savePageEditor();
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        requestClosePageEditor();
       }
     });
   }
@@ -629,20 +624,8 @@
       if (imageLightboxActualBtn) imageLightboxActualBtn.addEventListener('click', showImageLightboxActualSize);
 
       document.addEventListener('keydown', function (event) {
-        if (event.key === 'Escape') {
-          // 整页编辑弹层在最上层：一次 Esc 只关它（stopPropagation 挡不住同一节点上的兄弟监听，得显式让位）
-          if (isPageEditorOpen()) return;
-          var modal = document.getElementById('pdf-preview-modal');
-          // 一次 Esc 只关最上面那一层：PDF 弹层优先，其次图片放大层
-          if (modal && !modal.hidden) {
-            closePdfPreviewModal();
-            return;
-          }
-          var lightbox = document.getElementById('image-lightbox');
-          if (lightbox && !lightbox.hidden) closeImageLightbox();
-          return;
-        }
-        // 图片预览的缩放快捷键：只在弹层打开时生效，且不抢 Ctrl/Alt/Cmd 组合键
+        // 图片预览的缩放快捷键：只在弹层打开时生效，且不抢 Ctrl/Alt/Cmd 组合键。
+        // Esc 已统一交给 layerStack（v1.1.43），这里不再有任何 Escape 分支。
         if (event.ctrlKey || event.altKey || event.metaKey) return;
         if (isPageEditorOpen()) return;
         var zoomBox = document.getElementById('image-lightbox');
@@ -1048,6 +1031,8 @@
         ctxMenu.hidden = true;
         ctxMenu.style.display = 'none';
         ctxTarget = null;
+        // v1.1.43 层栈：文档列表菜单也算一层（Esc 只关它，不会连带抽屉 / 灯箱）
+        popLayer('file-menu');
       }
       hideCtxMenu();
 
@@ -1112,6 +1097,8 @@
         ctxMenu.hidden = false;
         ctxMenu.style.display = 'block';
         clampMenuIntoViewport(ctxMenu, x, y);
+        // v1.1.43 层栈：入栈后一次 Esc 只关这个菜单（原来是「Esc 处理器里先让位给重命名弹层」）
+        pushLayer('file-menu', hideCtxMenu);
       }
 
       var fileTreeEl = document.getElementById('file-tree');
@@ -1237,13 +1224,6 @@
         if (ctxMenu && !ctxMenu.hidden && !ctxMenu.contains(e.target)) {
           hideCtxMenu();
         }
-      });
-
-      document.addEventListener('keydown', function (e) {
-        if (e.key !== 'Escape') return;
-        // 输入弹层（重命名 / 新建 / 移动到…）自己会在捕获阶段收口（并 stopPropagation），这里只是兜底
-        if (isRenameOpen()) return;
-        hideCtxMenu();
       });
 
   }
@@ -1783,6 +1763,9 @@
           // 所以位置校正放在这里，而不是创建菜单的时候。
           clampMenuIntoViewport(menu, x, y);
           contentCtxMenu = menu;
+          // v1.1.43 层栈：正文菜单整层入栈；它内部的「主菜单 → 二级菜单」两步退出仍由
+          // escapeContentCtxMenuLayer() 自己完成（一次 Esc 只往内退一层，语义与 v1.1.32 相同）。
+          pushLayer('content-menu', escapeContentCtxMenuLayer);
         }
 
 
@@ -1814,6 +1797,7 @@
         contentLineAtPoint = null;
         contentBlankCtx = null;
         hideInsertPreview();
+        popLayer('content-menu');
       }
 
       // 空白处右键的判定：落点在 #markdown-body 内但不在任何正文块上，
@@ -1927,10 +1911,6 @@
         }
       });
 
-
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') escapeContentCtxMenuLayer();
-      });
 
       // 撤销改动按钮
       var undoBtn = document.getElementById('btn-undo-edit');
@@ -2246,8 +2226,10 @@
       if (action === 'copy') {
         // 读 textContent，不是 innerHTML：高亮把它拆成一堆 span，
         // innerHTML 会把标签一起抄走（与源码也不再逐字节相等）。
+        // v1.1.43：再过一道 copyCodeTextFor() —— bash 块去掉列 0 的「$ 」提示符，
+        // 其它语言逐字节原样。剥的只是「复制出来的文本」，不碰 DOM。
         if (!codeEl) return;
-        copyTextToClipboard(codeEl.textContent);
+        copyTextToClipboard(copyCodeTextFor(codeEl));
         return;
       }
       if (action === 'wrap') {
@@ -2325,9 +2307,8 @@
 
     // 快捷键
     document.addEventListener('keydown', function (e) {
-      // 整页编辑弹层在最上层：一次 Esc 只关它（同一节点上的兄弟监听挡不住，只能各自显式让位）
-      if (e.key === 'Escape' && isPageEditorOpen()) return;
-      if (e.key === 'Escape') { closeDrawer(); closeSettingsDrawer(); }
+      // Esc 已统一交给 layerStack（v1.1.43）：这里不再有 Escape 分支，
+      // 也不会再出现「一次 Esc 顺手把设置抽屉也关了」。
       if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
         e.preventDefault();
         openSingleFile();
@@ -2363,7 +2344,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.42)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.43)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

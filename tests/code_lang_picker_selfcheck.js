@@ -162,11 +162,27 @@ const normalizeSrc = sliceFunction(
   'normalizeFenceLang'
 );
 
+// v1.1.43：Esc 已并入键盘层栈 —— 面板不再自己挂 document 级 Esc 监听，
+// 而是 pushLayer('code-lang-picker', ...) 后由**唯一**的 handleEscapeKey() 分发。
+// 所以测试要连层栈一起求值，Esc 也必须从层栈进（测的才是线上那条路径）。
+const utilSrc = fs.readFileSync(path.join(ROOT, 'src', '10-core-util.js'), 'utf8');
+const layerSrc = ['layerIndex', 'pushLayer', 'popLayer', 'topLayer', 'handleEscapeKey']
+  .map(function (n) { return sliceFunction(utilSrc, n); })
+  .join('\n');
+
 const mod = new Function(
   'document',
+  'const layerStack = [];\n' + layerSrc + '\n' +
   groupsSrc + '\n' + suggSrc + '\n' + normalizeSrc + '\n' + pickerSrc +
-  '\nreturn { groups: CODE_LANG_GROUPS, sugg: CODE_LANG_SUGGESTIONS, pick: showCodeLangPicker, norm: normalizeFenceLang };'
+  '\nreturn { groups: CODE_LANG_GROUPS, sugg: CODE_LANG_SUGGESTIONS, pick: showCodeLangPicker,' +
+  ' norm: normalizeFenceLang, esc: handleEscapeKey, layerSize: function () { return layerStack.length; },' +
+  ' layerNames: function () { return layerStack.map(function (l) { return l.name; }); } };'
 );
+
+// 层栈版的 Esc：与线上一致（唯一的 document 级 keydown 监听调的就是它）
+function fireLayerEsc(api) {
+  api.esc({ key: 'Escape', preventDefault: function () {}, stopPropagation: function () {} });
+}
 
 // 打开一次面板，返回可断言的句柄
 function open(current) {
@@ -195,6 +211,9 @@ function open(current) {
 
   return {
     api: api, doc: doc, calls: calls, mask: mask, panel: panel,
+    layerNames: function () { return api.layerNames(); },
+    layerSize: function () { return api.layerSize(); },
+    esc: function () { fireLayerEsc(api); },
     bodyEl: bodyEl, footer: footer, input: input, applyBtn: applyBtn, closeBtn: closeBtn,
     chips: chips,
     langs: chips.map(function (c) { return c.getAttribute('data-lang'); }),
@@ -282,14 +301,21 @@ emptyCustom.applyBtn.fire('click', {});
 eq(emptyCustom.calls, [''], '自定义留空 + 应用 → 回调空串（当作移除语言标记）');
 
 const escCase = open('bash');
-escCase.doc.fireKey({ key: 'Escape', preventDefault: function () {}, stopPropagation: function () {} });
+eq(escCase.layerNames().join(','), 'code-lang-picker', '打开面板 = 键盘层栈里多一层 code-lang-picker');
+escCase.esc();
 eq(escCase.calls, [null], 'Esc → 回调 null（取消，不改围栏）');
 ok(escCase.mask._removed, 'Esc 后遮罩从 DOM 移除');
-eq(escCase.doc._keyHandlers.length, 0, '关闭时解绑 document 级 Esc 监听（不留悬挂处理器）');
+eq(escCase.layerSize(), 0, '关闭后把自己从层栈里摘掉（不留悬挂层）');
+eq(escCase.doc._keyHandlers.length, 0, '面板自己不挂 document 级 Esc 监听（Esc 只走层栈这一条路）');
 
 const escPanelCase = open('bash');
+// 焦点在面板里时按 Esc：线上路径是 document 级层栈监听（不是面板自己的处理器），
+// 这里也从层栈进 —— 面板内处理器若又关一次，就会被下面的「只回调一次」抓到。
 escPanelCase.panel.fire('keydown', { key: 'Escape', preventDefault: function () {}, stopPropagation: function () {} });
+eq(escPanelCase.calls, [], '面板自己的 keydown 不再处理 Esc（由层栈统一分发）');
+escPanelCase.esc();
 eq(escPanelCase.calls, [null], '面板内 Esc → 同样取消');
+eq(escPanelCase.layerSize(), 0, '面板内 Esc 后层栈也清空（只关这一层）');
 
 const closeCase = open('bash');
 closeCase.closeBtn.fire('click', {});
@@ -305,7 +331,7 @@ eq(insideCase.calls, [], '点面板内部不关闭（只有点击目标是遮罩
 
 const onceCase = open('bash');
 onceCase.chips[1].fire('click', {});
-onceCase.doc.fireKey({ key: 'Escape', preventDefault: function () {}, stopPropagation: function () {} });
+onceCase.esc();
 eq(onceCase.calls, [withBash.langs[1]], '先选中再按 Esc 不会重复回调（done 幂等）');
 
 // 键盘导航：方向键在候选间循环

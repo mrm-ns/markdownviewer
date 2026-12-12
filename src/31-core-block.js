@@ -267,7 +267,7 @@
     function close(value) {
       if (done) return;
       done = true;
-      document.removeEventListener('keydown', onDocKey, true);
+      popLayer('code-lang-picker');
       mask.remove();
       onDone(value);
     }
@@ -289,7 +289,8 @@
     function onPanelKey(e) {
       const active = document.activeElement;
       const idx = chipIndex(active);
-      if (e.key === 'Escape') { e.preventDefault(); close(null); return; }
+      // Esc 不在这里处理：v1.1.43 起统一由 layerStack（唯一的 document 级监听）分发，
+      // 面板内自己的处理器若也关一次，就会「一次 Esc 关两层 / 关两次」。
       if (idx < 0) return;  // 焦点不在候选上：交给输入框自己的按键处理
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); focusChip(idx + 1); }
       else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); focusChip(idx - 1); }
@@ -298,16 +299,6 @@
       else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         close(chips[idx].getAttribute('data-lang') || '');
-      }
-    }
-
-    // Esc 兜底挂在 document 捕获阶段：焦点落在任何子节点上都能关，
-    // 同时阻止抽屉/灯箱等其它 Esc 处理器连带响应（一次 Esc 只关最上面这一层）。
-    function onDocKey(e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        close(null);
       }
     }
 
@@ -328,7 +319,8 @@
     panel.appendChild(footer);
     mask.appendChild(panel);
     document.body.appendChild(mask);
-    document.addEventListener('keydown', onDocKey, true);
+    // v1.1.43 层栈：Esc 由栈顶分发（捕获阶段的临时监听已删除 —— 一次 Esc 只关这一层）
+    pushLayer('code-lang-picker', function () { close(null); });
 
     // 标出「当前类型」+ 定初始焦点。
     // 先按字面找（围栏写 bash 就命中 bash 那枚），找不到再按归一化名字找 ——
@@ -995,6 +987,9 @@
     function finish(save) {
       if (!session) return;
       session = null;
+      // 表格面板的 Esc 已并入 layerStack（v1.1.43）：document 级只留 pointerdown，
+      // keydown 仍保留（Ctrl+Enter 保存 / Tab 在格间移动），但它不再处理 Escape。
+      popLayer('table-cells');
       document.removeEventListener('pointerdown', onDocPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
 
@@ -1053,12 +1048,7 @@
 
     function onKeyDown(e) {
       if (!session) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();   // 别让抽屉 / 灯箱 / 整页编辑的 document 级 Esc 跟着响应
-        finish(false);
-        return;
-      }
+      // Esc 不在这一层处理：v1.1.43 起由 layerStack 的唯一监听分发到栈顶。
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         e.stopPropagation();
@@ -1084,6 +1074,7 @@
 
     document.addEventListener('pointerdown', onDocPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
+    pushLayer('table-cells', function () { finish(false); });
   }
 
   // 旧行为（编辑整张表的 Markdown 源码）。**仅作为降级路径**：空单元格、DOM 与源码结构对不上
@@ -2555,6 +2546,7 @@
       if (finished) return;
       finished = true;
       activeInsertEditor = null;
+      popLayer('insert-editor');
       // 源码尚未改动，只需摘掉编辑框；不要重渲染，否则会丢掉当前滚动位置
       if (wrap.parentNode) wrap.remove();
     }
@@ -2563,6 +2555,7 @@
       if (finished) return;
       finished = true;
       activeInsertEditor = null;
+      popLayer('insert-editor');
 
       // 表格走可视化面板：源码在这一刻才由 grid 生成（用户全程没见过 Markdown）
       let raw;
@@ -2640,22 +2633,17 @@
     });
     if (textarea) {
       textarea.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          cancel();
-        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        // Esc 已并入 layerStack（v1.1.43）；这里只留 Ctrl/⌘+Enter 提交
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           commit();
         }
       });
     }
     if (tableEditor) {
-      // 表格面板里 Esc 取消、Ctrl+Enter 提交（单元格 input 自己的回车是「结束编辑」，见 buildInsertTableEditor）
+      // 表格面板里 Ctrl+Enter 提交（单元格 input 自己的回车是「结束编辑」，见 buildInsertTableEditor）
       wrap.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          cancel();
-        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           commit();
         }
@@ -2663,6 +2651,8 @@
     }
 
     activeInsertEditor = { wrap: wrap, commit: commit, cancel: cancel };
+    // v1.1.43 层栈：Esc 只关插入框这一层（提交 / 取消仍走上面的显式出口）
+    pushLayer('insert-editor', cancel);
   }
 
   // 点击插入编辑框外部即确认（框内点击：语言输入框 / 按钮 / 文本区都不提交）
@@ -2671,10 +2661,6 @@
     if (!activeInsertEditor || e.button !== 0) return;
     if (e.target.closest && e.target.closest('.insert-wrapper')) return;
     activeInsertEditor.commit();
-  });
-
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && activeInsertEditor) activeInsertEditor.cancel();
   });
 
   function undoLastEdit() {
@@ -2907,8 +2893,7 @@
   // 重命名弹层（替代 window.prompt）。结构与 showCodeLangPicker 一致：
   // mask + panel + header/body/footer，role="dialog" / aria-modal，输入框预填并全选。
   // 取消语义是 callback(null) 之外什么都不做 —— 和原生 prompt 的「取消」一致。
-  // Esc 在 document 捕获阶段收口并 stopPropagation：一次 Esc 只关最上面这一层
-  // （抽屉 / 灯箱 / 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。
+  // Esc 由 layerStack 统一分发（v1.1.43）：本层入栈后只关自己，一次 Esc 只影响最上面一层。
   // 名字保留 isRenameOpen（既有调用点的契约），语义已扩成「任意输入弹层是否打开」：
   // 重命名 / 新建文档 / 新建文件夹 / 移动到… 共用同一层。
   let promptDialogOpen = false;
@@ -2923,8 +2908,7 @@
   // 弹层骨架（重命名 / 新建 / 移动到… 三处共用）：mask + panel + header/body/footer，
   // role="dialog" / aria-modal。关闭逻辑只写这一份 —— Esc / ✕ / 取消 / 点遮罩空白处。
   //
-  // Esc 挂在 document **捕获阶段**并 stopPropagation：一次 Esc 只关最上面这一层
-  // （抽屉 / 灯箱 / 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。
+  // Esc 由 layerStack 分发（v1.1.43）：本层入栈后一次 Esc 只关它自己，不会连带抽屉/灯箱。
   // 同一时刻只允许一层（已开着直接返回 null），避免两个弹层叠在一起抢 Esc。
   // 返回 { mask, body, hint, okBtn, cancelBtn, close }；cfg.onClose(value) 只在确认时收到值。
   function buildDialogShell(cfg) {
@@ -2986,25 +2970,18 @@
       if (done) return;
       done = true;
       promptDialogOpen = false;
-      document.removeEventListener('keydown', onDocKey, true);
+      // v1.1.43：Esc 的唯一入口已移到 layerStack，这里只负责退栈（不再有私有监听）
+      popLayer('prompt-dialog');
       if (mask.parentNode) mask.parentNode.removeChild(mask);
       // 只有确认（非 null）才回调：'' 是合法值（移动到根目录），不能当成「取消」
       if (value != null && typeof c.onClose === 'function') c.onClose(value);
     }
 
-    function onDocKey(e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        close(null);
-      }
-    }
-
     cancelBtn.addEventListener('click', function () { close(null); });
     closeBtn.addEventListener('click', function () { close(null); });
     mask.addEventListener('click', function (e) { if (e.target === mask) close(null); });
-    document.addEventListener('keydown', onDocKey, true);
     document.body.appendChild(mask);
+    pushLayer('prompt-dialog', function () { close(null); });
 
     return { mask: mask, body: body, hint: hint, okBtn: okBtn, cancelBtn: cancelBtn, close: close };
   }

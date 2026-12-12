@@ -785,6 +785,8 @@
     const modal = document.getElementById('pdf-preview-modal');
     if (modal) modal.hidden = false;
     generatePdfPreview();
+    // v1.1.43 层栈：Esc 只交给栈顶，所以这里必须入栈（不然它下面那层会被 Esc 关掉）
+    pushLayer('pdf-preview', closePdfPreviewModal);
   }
 
   function closePdfPreviewModal() {
@@ -797,6 +799,7 @@
       URL.revokeObjectURL(pdfPreviewObjectUrl);
       pdfPreviewObjectUrl = null;
     }
+    popLayer('pdf-preview');
   }
 
   // === IMAGE_LIGHTBOX_BEGIN ===
@@ -825,6 +828,8 @@
     // naturalWidth 要等图加载完才有值；缓存命中时 complete 已为真，直接刷新即可
     if (img.complete && img.naturalWidth) refreshImageLightboxZoomLabel();
     else img.addEventListener('load', refreshImageLightboxZoomLabel, { once: true });
+    // v1.1.43 层栈：入栈后 Esc 只会关这一层（关闭仍走 closeImageLightbox，三条路径同一出口）
+    pushLayer('image-lightbox', closeImageLightbox);
   }
 
   // 幂等：Esc、点遮罩、点 ✕ 三条路径都可能调用它，重复调用必须无副作用
@@ -843,6 +848,7 @@
     imageLightboxDrag = null;
     resetImageLightboxZoom();
     document.body.classList.remove('lightbox-open');
+    popLayer('image-lightbox');
   }
 
   // 「适应态显示宽度 / 原图宽度」。rect 已含 transform 的缩放，先除掉 zoom 还原到适应态
@@ -1051,6 +1057,9 @@
     if (pdfSection && pdfSection.open) refreshPdfPreview();
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
+    // v1.1.43 层栈：抽屉也算一层。改动前它是「Esc 兜底」里最后一个被无条件关掉的东西
+    // （连整页编辑开着都会被一起关）—— 现在只由栈序决定。
+    pushLayer('settings-drawer', closeSettingsDrawer);
   }
 
   function closeSettingsDrawer() {
@@ -1058,6 +1067,7 @@
     if (!drawer) return;
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
+    popLayer('settings-drawer');
   }
 
   // ---------- 设置抽屉的分组折叠状态（v1.1.29） ----------

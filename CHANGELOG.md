@@ -1,5 +1,24 @@
 ---
 
+## [v1.1.43] - 2026-11-21
+### 新增
+- **键盘 / Esc 统一层栈**：一个 `layerStack`（`pushLayer` / `popLayer` / `topLayer` / `handleEscapeKey`）+ **唯一的** document 级 keydown 监听（`bindEscapeLayerStack()`，在 `bindEvents()` 里第一个绑），各弹层在自己的 `openXxx()` 里入栈、`closeXxx()` 里出栈 —— 改动前是 20 处 `addEventListener('keydown')`、22 处 `Escape` 分支、8 处手写 `isPageEditorOpen()` 让位，再叠一个弹层必然复发「一次 Esc 关两层」（§6.24 已踩过一次）。
+- 覆盖全部 9 类弹层：设置抽屉（`settings-drawer`）、整页编辑（`page-editor`）、语言选择面板（`code-lang-picker`）、表格面板（`table-cells`）、插入框（`insert-editor`）、文档列表菜单（`file-menu`）、正文菜单含二级菜单（`content-menu`）、图片灯箱（`image-lightbox`）、PDF 预览（`pdf-preview`）、重命名弹层（`prompt-dialog`）。`handleEscapeKey` **只调栈顶的 `close()`、自己绝不 pop** —— 所以整页编辑的「两步放弃」仍然成立：第一次 Esc 只把按钮改成「⚠ 放弃修改」并留在栈里，第二次才真的关（层还在，就不会被下一层抢走 Esc）。
+- `pushLayer` 遇到同名层先摘掉再压顶：重复打开同一弹层不会叠出两层，重新打开等于「最新一层」。
+### 修复
+- **`📋 复制` 自动去掉每行开头的 shell 提示符**（本版唯一允许的可见行为变化）：命令行记录里每行都顶着 `$ `，粘进终端要逐行删。新增纯函数 `stripShellPromptLines()` + `copyCodeTextFor()`（`src/23-core-parse.js`，工具条函数旁边），复制分支改调后者。
+- **按语言门控**：仅当 `normalizeFenceLang()` 归一后是 `bash`（`sh`/`shell`/`zsh`/`ksh`/`console`/`terminal` 早已归一为 `bash`）才剥；`python`/`json`/`text`/`conf` 等原样复制 —— 绝不跨语言猜「开头的 `$` 是不是提示符」。
+- **只认列 0**：行首 `$` + 一个空格/制表符 → 去掉 `$` 与那一个空白，其余（含后续缩进、行尾空格）逐字节保留（`$   ls -l` → `  ls -l`）；行首只有 `$`（纯提示符行）→ 整行去掉、不留空行；缩进里的 `$`、`$PATH`/`$$`/`$(` 一律不动；`#` 不处理（bash 里它同时是注释，与 root 提示符无法区分）。
+### 优化
+- 新增 `tests/layer_stack_selfcheck.js`（95 项断言）：把 `src/` 里**真实的** open/close 函数与真实层栈一起求值，用最小 DOM 桩真跑，断言每个弹层按一次 Esc **只关最上面那一层**（含「灯箱开着时 Esc 不会连带关掉下面的抽屉」「正文菜单二级菜单先收、主菜单留在栈里」「整页编辑第一次 Esc 只武装」）。Esc 的正确性完全由层栈决定、与渲染无关，所以按 §7 不开浏览器即可充分验证。
+- `tests/code_toolbar_selfcheck.js` 扩到 82 项：新增 B2 段覆盖 `$ echo hi` → `echo hi`、`$   ls -l` → `  ls -l`、纯 `$` 行整行消失、`$PATH` 不动、`# apt update` 不动、CRLF、`sh`/`console` 别名同样剥、`json`/`python`/无语言块逐字节相等、以及端到端点一次复制按钮的行为（`pre` 属性与 `code.textContent` 都没被改）。
+- `tests/code_lang_picker_selfcheck.js`（119 项）与 `tools/test_table_cells.js`（106 项）改成通过 `handleEscapeKey` 驱动 Esc：这两个弹层不再自己挂 document 级监听，原来的「监听器数量」断言换成断言层栈内容。
+### 说明
+- 反向验证四条通道全部成立：`REVERSE=1`（断言取反）在 `layer_stack_selfcheck`（应失败 95/95）、`code_toolbar_selfcheck`（应全红）都变红；`MUTATE_STACK=drain`（把「只关栈顶」改成「一次 Esc 关整栈」）让层栈自测失败 12 项，其中一条正是「图片灯箱没有被同一次 Esc 连带关掉」；`MUTATE_PROMPT=firstline`（只剥第一行）失败 12 项、`MUTATE_LANG=all`（不分语言一律剥）失败 4 项、`MUTATE_COPY=innerhtml` 失败 4 项。
+- 「Esc 层栈零行为变化」的唯一证据是 `--checkall`：对 v1.1.42 基线跑 `node tools/split_app.js --checkall --baseline backup/markdown-viewer-v1.1.42.zip` → 逐行解释差异（1 行版本号 + 8 行有意修改（`KNOWN_FIXED`）+ 43 行整函数重写（`REWRITTEN_FUNCS` 新增 v1.1.43 一段）），`✓ 原始 11457 个非空行全部保留且顺序一致`，scope_check `✓ 无跨作用域引用`。
+- 4 处**元素级** `Esc → textarea.blur()`（代码块 / 代码文件 / 行内文本 / 整份代码文件编辑）**有意保留**：它们是「取消这一格的编辑」而不是弹层，层级语义不同，并入层栈会跟弹层抢 Esc。
+- 改了 `js/app.js`（与 `src/` 片段同步），请 `Ctrl + F5` 强制刷新。
+
 ## [v1.1.42] - 2026-11-20
 ### 新增
 - **删除文件走 `.trash/` 回收站，不再真删**：右键「🗑️ 删除到回收站」把文件**移动**到工作区根的 `.trash/<时间戳>-<原名>`（同一秒同名冲突序号插在时间戳之后，原名仍可解析），原路径消失、内容逐字节不变。`removeEntry()` 在 File System Access 下不可恢复、撤销栈只有 20 步且不跨文件，直接删掉用户笔记是不可接受的失败模式。

@@ -370,6 +370,21 @@ function cmdCheckAll() {
     // v1.1.42 回收站：state 的**最后一个字段** lastInsertLang 追加了逗号（后面加了
     // trashEntries / trashView 两个字段），该行内容一字未动 —— 与原口径一致。
     /^\s{4}lastInsertLang: '' \/\/ 上次插入代码块时填写的语言（下次插入默认沿用）$/,
+    // v1.1.43 复制忽略 shell 提示符：复制按钮 title 的措辞改了（说明 bash 块会剥掉「$ 」），
+    // 属于「用户可见文案」的有意变更，行为（读 code.textContent）不变。
+    /^\s{4}copyBtn\.title = '复制这段代码（读 code\.textContent，与源码逐字节一致）';$/,
+    // v1.1.43 复制改走 copyCodeTextFor(codeEl)：原来直接抄 codeEl.textContent，
+    // 现在先按语言决定是否剥掉列 0 的「$ 」提示符（非 bash 语言仍逐字节原样）。
+    /^\s{8}copyTextToClipboard\(codeEl\.textContent\);$/,
+    // v1.1.43 Esc 层栈：这两行是**模块级**的旧 Esc 兜底监听（在 startInsertEditor 之外，
+    // 不属于任何函数区间），整段删除 —— 合并进 10-core-util 的 layerStack 唯一监听。
+    /^\s{2}document\.addEventListener\('keydown', function \(e\) \{$/,
+    /^\s{4}if \(e\.key === 'Escape' && activeInsertEditor\) activeInsertEditor\.cancel\(\);$/,
+    // v1.1.43 Esc 层栈：弹层骨架上方那段「Esc 挂在 document 捕获阶段」的注释已不成立
+    // （现在统一由 layerStack 分发），两行注释被有意改写。
+    /^\s{2}\/\/ Esc 挂在 document \*\*捕获阶段\*\*并 stopPropagation：一次 Esc 只关最上面这一层$/,
+    /^\s{2}\/\/ （抽屉 \/ 灯箱 \/ 正文菜单的 Esc 处理器各自挂在 document 冒泡阶段，不会再跟着响）。$/,
+    /^\s{2}\/\/ Esc 在 document 捕获阶段收口并 stopPropagation：一次 Esc 只关最上面这一层$/,
   ];
   // 整函数重写的白名单：当一次修改是「整段重写」某个函数而不是改几行时，
   // 逐行白名单会膨胀到几十条、失去审计意义。这里按「函数体范围」放行：
@@ -484,6 +499,17 @@ function cmdCheckAll() {
     // refreshTrashEntries / formatTrashSize / renderTrashPanel / moveToTrash /
     // restoreFromTrash / emptyTrash / bindTrashEvents）都是纯新增，基线里没有，无需登记。
     ['moveEntryOnDisk', 'listWorkspaceDirs', 'setSidebarTab', 'restoreFromSnapshot'],
+    // v1.1.43 键盘 / Esc 统一层栈（技术债）：
+    //   · 每个弹层的 openXxx/closeXxx 多了一行 pushLayer/popLayer，原来「让位给上层」的手写
+    //     `if (isPageEditorOpen()) return;` 全部删掉 —— 整段逻辑被替换，逐行对不上；
+    //   · 各弹层删掉自己的 document 级 Esc 监听（正是本次要消掉的 20 处 keydown / 22 处分支）；
+    //   · bindContentJumpEvents / bindGlobalEvents / bindPageEditorEvents 收缩成只处理非 Esc 键。
+    // 新增的顶层函数（layerStack / layerIndex / pushLayer / popLayer / topLayer /
+    // handleEscapeKey / bindEscapeLayerStack）是纯新增，基线里没有，无需登记。
+    ['openSettingsDrawer', 'closeSettingsDrawer', 'openPdfPreviewModal', 'closePdfPreviewModal',
+     'openImageLightbox', 'closeImageLightbox', 'openPageEditor', 'closePageEditorNow',
+     'startEditTableCells', 'buildDialogShell', 'bindContentJumpEvents', 'bindGlobalEvents',
+     'bindPageEditorEvents'],
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。
