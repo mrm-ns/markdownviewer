@@ -16,3 +16,8 @@ _repro.js
 _guard.js
 _dbg.js
 .playwright-mcp/
+
+# Dev-only helper: computes the SHA-256 of hutao.ico for app.js's
+# EXPECTED_ICON_HASH. Ships in the release archive, not tracked here
+# (user request, 2026-12-12).
+compute_icon_hash.py
