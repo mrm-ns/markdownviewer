@@ -1,5 +1,17 @@
 ---
 
+## [v1.1.44] - 2026-11-23
+### 新增
+- **统一测试入口 `tests/run_all.js`（v1.1.44）**：一次跑完 8 个 `tests/*_selfcheck.js` + `tools/test_table_cells.js`，先正向、再 `REVERSE=1` 反向，逐项打印测试名称 / 退出状态 / 结果，最后给汇总表；任一正向失败、反向行为异常、进程错误、超时或信号终止都令整体非零退出（原来 9 个脚本各跑各的，§6 的 26 条回归没有统一闸门）。
+### 优化
+- **两种反向协议分别识别，不再靠「退出码非零」一刀切**：`file_menu_rename_selfcheck.js` 是自检反转协议（断言全红、但自检成功时以 **exit=0** 结束并打印「反向验证通过：检查器确实会失败」），runner 用「通过标记 + 失败计数 > 0 + exit=0」三者同时成立判定有效；其余 5 个是断言取反协议（预期非零退出且必须有 `✗` 断言失败证据）。**协议判定读的是源码里 `console.log(...)` 实际打印的标记**，只在文件头注释里提到该词不会误判。
+- **无反向通道的 3 项明确标「未跑反向」**（`code_lang_picker` / `insert_kinds` / `table_editor` 未声明 `REVERSE=1`），`--no-reverse` 时逐项写「未运行（--no-reverse 已禁用反向通道）」，汇总里也单独说明，绝不静默通过。
+- runner 加固：`spawnSync` 加 180s 超时（`RUN_ALL_TIMEOUT_MS` 可覆盖）与 64MB `maxBuffer`；子进程环境先清掉外部 `REVERSE` / `MUTATE_*` 再按需注入（外部环境污染不会改变判定）；无断言证据的非零退出按「进程异常（疑似崩溃/被信号终止）」上报而非「断言失败」；支持 `-v/--verbose`、`--help`，未知参数退出码 2；缺必需脚本时直接报错退出 2。
+### 说明
+- 版本号升到 **v1.1.44**（用户明确要求本次做版本升级 + 备份；此前按 §9.2「只改开发脚本不升版本号」的口径已与用户确认改为正式发版）。运行时源码只改了 `src/60-ui-init.js` 的版本字符串并 `--bundle` 生成 `js/app.js`，`index.html` 两处 `?v=` 同步为 1.1.44，**无任何行为改动**：`--diff` 与 `--checkall --baseline backup/markdown-viewer-v1.1.44.zip` 均逐行零改动，`scope_check` 通过。
+- 反向覆盖实测：6/6 有效（断言取反 5 项：code_toolbar 82/82、file_menu_write 107/107、file_trash 120/120、layer_stack 95/95、test_table_cells 12 项；自检反转 1 项：file_menu_rename 81/81 全红且 exit=0 + 通过标记）。
+- 故障注入实测（全部可恢复、验证后哈希还原）：改坏 `src/24-core-files.js` 的移动路径 `arrayBuffer()` → `text()` → runner 非零退出并点名 `file_menu_write_selfcheck.js`（2 项失败）与 `file_trash_selfcheck.js`（1 项失败）；往 `code_lang_picker_selfcheck.js` 注入一条必失败断言 → 点名该脚本「1 项断言失败」；`SIGTERM` 自杀与 5s 挂起脚本分别按「进程异常 / 超时」上报；另外三种反向坏味道（取反后仍全绿、反向通道崩溃、伪造自检反转标记）都被正确判为「反向无效 / 反向异常 / 反向自检异常」，整体非零退出。
+
 ## [v1.1.43] - 2026-11-21
 ### 新增
 - **键盘 / Esc 统一层栈**：一个 `layerStack`（`pushLayer` / `popLayer` / `topLayer` / `handleEscapeKey`）+ **唯一的** document 级 keydown 监听（`bindEscapeLayerStack()`，在 `bindEvents()` 里第一个绑），各弹层在自己的 `openXxx()` 里入栈、`closeXxx()` 里出栈 —— 改动前是 20 处 `addEventListener('keydown')`、22 处 `Escape` 分支、8 处手写 `isPageEditorOpen()` 让位，再叠一个弹层必然复发「一次 Esc 关两层」（§6.24 已踩过一次）。
