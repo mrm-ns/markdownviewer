@@ -132,8 +132,8 @@ python -m http.server 8000
 markdownviewer/
 ├── index.html          # 页面结构
 ├── app.js              # 主入口，自动加载 js/ 下的子配置
-├── hutao.ico            # 主目录图标（favicon / header 图标）
-├── compute_icon_hash.py # 计算 hutao.ico 的 SHA-256 哈希码
+├── assets/               # 图标与图片素材（hutao.ico / hutao-logo-300.jpg / hutao.jpg）
+├── compute_icon_hash.py # 计算 assets/hutao.ico 的 SHA-256 哈希码
 ├── ENVIRONMENT.md       # 环境要求说明
 
 

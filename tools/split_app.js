@@ -326,6 +326,11 @@ function cmdCheckAll() {
     /^\s{4}settings: \{ textSize: 16, codeSize: 13\.5, inlineCodeSize: 12 \},$/,
     /^\s{6}'\.markdown-body img \{ max-width: 100%; height: auto; border-radius: 4px; \}',$/,
     /^\s{12}inlineCodeSize: Number\(parsed\.inlineCodeSize\) \|\| 12$/,
+    // v1.1.46 界面视觉整理：导出 HTML 的标题节奏与阅读界面同步（上方留白恒大于下方），
+    // 原来的 6 行 h1–h6 规则被有意替换。PDF 那份（buildPdfCss）用的是另一套写法
+    // （scaled(n) + C.pdfHeading），不受影响、仍是原样。
+    /^\s{6}'\.markdown-body h[1-6] \{ font-size: [0-9.]+em; margin: [0-9.]+em 0; \}',$/,
+    /^\s{6}'\.markdown-body h6 \{ font-size: 0\.85em; margin: 2\.33em 0; color: var\(--muted\); \}',$/,
     // v1.1.04 PDF 水印 logo：这些行都因「加装 logo 水印」被有意改写/移位
     //   - inlineImagesForExport 上方插入 loadPdfLogo/downscaleLogoBlob 新区块，
     //     其后的注释与函数签名行位置变化
@@ -510,6 +515,12 @@ function cmdCheckAll() {
      'openImageLightbox', 'closeImageLightbox', 'openPageEditor', 'closePageEditorNow',
      'startEditTableCells', 'buildDialogShell', 'bindContentJumpEvents', 'bindGlobalEvents',
      'bindPageEditorEvents'],
+    // v1.1.46 界面视觉整理：欢迎页空状态加了两个行动入口，为了不复制打开逻辑，
+    // 「打开文件夹」的匿名 click 处理器被提成局部 openFolderFlow，再让
+    // #btn-open-folder / #welcome-open-folder 共用 —— 原来是
+    //   document.getElementById('btn-open-folder').addEventListener('click', async function () {
+    // 这一行连同函数体缩进整体变了，逐行比对必然对不上（功能一字未改）。
+    'bindFileOpenEvents',
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。

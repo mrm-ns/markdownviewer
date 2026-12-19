@@ -1779,14 +1779,17 @@
   // ---------- PDF 水印 logo ----------
   // 第一页右上角印项目 logo。
   //
+  // v1.1.47 起图标与图片素材统一放在 assets/ 目录：
+  //   assets/hutao.ico（应用图标）、assets/hutao-logo-300.jpg（水印小图）、assets/hutao.jpg（水印原图）。
+  //
   // 为什么在导出前把 logo 读成 data URL：
-  //   导出时 PDF 的 HTML 会写到临时文件、以 file:// 打开，相对路径 `hutao.jpg`
+  //   导出时 PDF 的 HTML 会写到临时文件、以 file:// 打开，相对路径 `assets/hutao.jpg`
   //   在那种上下文里取不到；内联后文档完全自包含（与正文图片 inlineImagesForExport 同理）。
   //
-  // 为什么用预生成的小图 hutao-logo-300.jpg 而不是原图 hutao.jpg：
+  // 为什么用预生成的小图 assets/hutao-logo-300.jpg 而不是原图 assets/hutao.jpg：
   //   水印只显示 14mm 宽，原图却是 1022x1022 / 127KB，base64 后 169KB。
   //   每次导出都要读它、再在浏览器里用 canvas 缩放，纯属浪费。
-  //   hutao-logo-300.jpg 是预先缩好的 300x300 / 26KB（base64 约 34KB），
+  //   assets/hutao-logo-300.jpg 是预先缩好的 300x300 / 26KB（base64 约 34KB），
   //   体积只有原图的 1/5，且 300px 覆盖 14mm@300dpi（约 165px）还留了余量。
   //   有了它，运行时只需一次 FileReader，不再需要 canvas 缩放那一步。
   //
@@ -1794,9 +1797,9 @@
   //   万一小图缺失（用户误删），回退到原图时仍然需要缩放，
   //   所以 downscaleLogoBlob 保留下来作为回退路径，而不是直接删掉。
   var _pdfLogoDataUrl = null;   // 成功读到后缓存，避免每次导出都重新读一遍
-  var PDF_LOGO_SRC = 'hutao-logo-300.jpg';   // 预生成的小图（首选）
-  var PDF_LOGO_SRC_FULL = 'hutao.jpg';       // 原图（小图读不到时的回退）
-  var PDF_LOGO_MAX_PX = 300;                 // 回退缩放时的最长边上限
+  var PDF_LOGO_SRC = 'assets/hutao-logo-300.jpg';      // 预生成的小图（首选）
+  var PDF_LOGO_SRC_FULL = 'assets/hutao.jpg';          // 原图（小图读不到时的回退）
+  var PDF_LOGO_MAX_PX = 300;                           // 回退缩放时的最长边上限
 
   function loadPdfLogo(callback) {
     if (_pdfLogoDataUrl) { callback(_pdfLogoDataUrl); return; }
@@ -1969,20 +1972,26 @@
       'body { margin: 0; padding: 0; background: ' + (theme.isDark ? '#0d1117' : '#ffffff') + '; }',
       '.markdown-body { max-width: 900px; margin: 0 auto; padding: 32px 24px 64px; color: var(--app-fg); font-size: ' + state.settings.textSize + 'px; line-height: 1.6; word-wrap: break-word; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }',
       '.markdown-body h1, .markdown-body h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--toolbar-border); }',
-      '.markdown-body h1 { font-size: 2em; margin: 0.67em 0; }',
-      '.markdown-body h2 { font-size: 1.5em; margin: 0.83em 0; }',
-      '.markdown-body h3 { font-size: 1.25em; margin: 1em 0; }',
-      '.markdown-body h4 { font-size: 1em; margin: 1.33em 0; }',
-      '.markdown-body h5 { font-size: 0.875em; margin: 1.67em 0; }',
-      '.markdown-body h6 { font-size: 0.85em; margin: 2.33em 0; color: var(--muted); }',
+      // 标题节奏与阅读界面保持一致（v1.1.46）：上方留白恒大于下方。
+      '.markdown-body h1 { font-size: 2em; margin: 1.1em 0 0.6em; }',
+      '.markdown-body h2 { font-size: 1.5em; margin: 1.3em 0 0.55em; }',
+      '.markdown-body h3 { font-size: 1.25em; margin: 1.4em 0 0.5em; }',
+      '.markdown-body h4 { font-size: 1em; margin: 1.4em 0 0.45em; }',
+      '.markdown-body h5 { font-size: 0.875em; margin: 1.5em 0 0.45em; }',
+      '.markdown-body h6 { font-size: 0.85em; margin: 1.5em 0 0.45em; color: var(--muted); }',
+      '.markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6 { line-height: 1.3; }',
       '.markdown-body p { margin-top: 0; margin-bottom: 16px; }',
       '.markdown-body a { color: var(--md-link); text-decoration: none; }',
       '.markdown-body a:hover { text-decoration: underline; }',
       '.markdown-body ul, .markdown-body ol { padding-left: 2em; margin-bottom: 16px; }',
       '.markdown-body li + li { margin-top: 4px; }',
+      '.markdown-body li > ul, .markdown-body li > ol { margin-bottom: 0; }',
+      '.markdown-body li > p { margin-bottom: 8px; }',
+      '.markdown-body li > p:last-child { margin-bottom: 0; }',
       '.markdown-body li > input[type="checkbox"] { margin-right: 6px; }',
       '.markdown-body strong, .markdown-body b { font-weight: bold; color: var(--md-strong); }',
       '.markdown-body blockquote { margin: 0 0 16px; padding: 0 1em; color: var(--muted); border-left: 4px solid var(--toolbar-border); }',
+      '.markdown-body blockquote > :last-child, .markdown-body td > :last-child, .markdown-body th > :last-child { margin-bottom: 0; }',
       '.markdown-body table { border-collapse: collapse; width: 100%; margin-bottom: 16px; }',
       '.markdown-body table th, .markdown-body table td { border: 1px solid var(--toolbar-border); padding: 6px 13px; }',
       '.markdown-body table th { font-weight: 600; background: var(--inline-code-bg); }',
@@ -10453,7 +10462,8 @@
       });
 
 
-    document.getElementById('btn-open-folder').addEventListener('click', async function () {
+    // 打开文件夹：先走目录选择器（可写回磁盘），失败/取消再退回 webkitdirectory 输入框
+    const openFolderFlow = async function () {
       let result = false;
       try {
         result = await openDirectoryPicker();
@@ -10466,7 +10476,15 @@
         folderInput.value = '';
         folderInput.click();
       }
-    });
+    };
+    document.getElementById('btn-open-folder').addEventListener('click', openFolderFlow);
+
+    // 欢迎页（v1.1.46）：空状态里的两个行动入口只做转发，不复制打开逻辑。
+    // 节点用 if 判空 —— 欢迎页节点若被移除，这里不该抛错拖垮整页初始化。
+    const welcomeOpenFile = document.getElementById('welcome-open-file');
+    if (welcomeOpenFile) welcomeOpenFile.addEventListener('click', openSingleFile);
+    const welcomeOpenFolder = document.getElementById('welcome-open-folder');
+    if (welcomeOpenFolder) welcomeOpenFolder.addEventListener('click', openFolderFlow);
 
       // 「默认目录 ▾」下拉：打开默认目录 / 设定默认目录
       var defaultDirMenuBtn = document.getElementById('btn-default-dir-menu');
@@ -12565,7 +12583,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.45)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.46)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

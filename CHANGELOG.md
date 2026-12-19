@@ -1,5 +1,19 @@
 ---
 
+## [v1.1.46] - 2026-11-24
+### 新增
+- **顶部工具栏按「文件 / 编辑 / 输出」三组重排**（`index.html` 的 `.toolbar-group` + `.toolbar-sep`）：主操作（打开文件、打开文件夹、导出）带 `.btn-key` 加粗，低频辅助（默认目录、撤销改动、整页编辑、文本上色、取消颜色）降为 `.btn-quiet`（`--muted` 文字 + 透明背景），右侧视图区（重载、深浅切换、设置、收起工具栏）统一成 `.btn-icon`。按钮 id 一个未改；`#text-color-picker` 仍是 `#btn-apply-text-color` 的后代（`e.target === textColorPicker` 判据不变）；`#btn-toggle-dark` 保持裸 emoji（`updateDarkModeButton()` 用 `textContent` 覆盖，套图标盒会被破坏）。
+- **统一图标盒**：新增 `.btn-ico`（16×16 固定盒、`line-height: 1`）与 `.btn-label`，工具栏按钮、侧栏三页签（`.tab-ico` / `.tab-label`）、设置抽屉与整页编辑的标题图标（`.ui-ico`）全部走同一套度量，emoji 与文字的基线和留白不再各自为政。
+- **欢迎页改为行动优先的卡片**（`.welcome-card`）：图标 + 标题 + 一句副标题 +「打开文件」（主按钮）/「打开文件夹」两个入口 + 拖入提示 +「支持的格式与功能」折叠块。新按钮 `#welcome-open-file` / `#welcome-open-folder` 复用 `bindFileOpenEvents()` 里已有的 `openSingleFile` 与 `openFolderFlow`（后者由原 `#btn-open-folder` 的匿名处理器提出），不复制打开逻辑。
+### 优化
+- **阅读排版节奏**（`css/style.css` 与导出 HTML 的 `bodyStyles` 同步）：标题间距由「上下对称」改为「上大下小」（h1 `1.1em 0 0.6em` … h6 `1.5em 0 0.45em`）并统一 `line-height: 1.3`，标题与下一段更紧、与上一段更松；列表内嵌套列表与末段落的外边距归零（`li > ul/ol`、`li > p:last-child`）；表格列头加 `--sidebar-bg` 底以便与正文区分。PDF 导出的 `buildPdfCss()` 一行未动（§5.1 硬约束）。
+- **响应式断点按实测按钮总宽重定**：`@media (max-width:1260px)` 只收 `.btn-quiet` 的文字标签，`@media (max-width:800px)` 收全部 `.btn-label` / `.btn-caret`，另有 960px（隐藏 `.brand-text`）、620px（工具栏内边距与分隔符收紧）、`max-height:560px`（欢迎页上边距收紧）。原 1080 / 780 两档是估算值，实测 1150px 与 781px 会折成两行（工具栏高度 47 → 89px）。
+- 原生 `<input type="color">` 补 `:focus-visible` 焦点环（`.text-color-picker`）：浏览器自带的 0.8px auto 轮廓与相邻按钮的 2px 环不是一套语言。
+### 说明
+- 真渲染验收（`serve.py` + 内置浏览器）：1600 → 560px 共 17 个宽度全部工具栏单行、无右侧裁切；深浅主题对比度最低 4.56:1（浅）/ 4.63:1（深），均过 WCAG AA 4.5；560px 下 `#default-dir-menu`、`#export-dropdown-menu`、正文右键菜单及其二级菜单均 `clippedBy = null`（§6.9「祖先不得加 overflow」未被破坏）；`prefers-reduced-motion: reduce` 下新增元素的 transition 全为 0s。
+- 回归：`node tools/split_app.js --checkall --baseline backup/markdown-viewer-v1.1.45.zip` 通过（11701 个原始非空行全部保留），`node tests/run_all.js` 正向 10/10、反向 7/7 有效；导出 HTML / PDF 均成功。
+- 不改变任何功能语义：按钮 id、快捷键、菜单能力参数（§6.10）、文件操作路径全部原样；未引入外部字体、图标库或 CDN。
+
 ## [v1.1.45] - 2026-11-23
 ### 新增
 - 整页编辑（`#page-editor`）打开时自动定位到「正文当前正在读的那一行」：先按大纲同款判定线（`OUTLINE_ACTIVE_OFFSET` = 96px，与 `updateOutlineActive()` 同口径）取 `.content` 视口顶部的源码行，再让 `textarea` 滚到该行、光标落在该行行首。读到中段点「编辑整页」不用再自己滚回去找那一段。

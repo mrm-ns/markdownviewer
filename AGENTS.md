@@ -17,12 +17,16 @@ Python 仅用于本地服务器（`serve.py`）、备份与打包。
 ```text
 markdownviewer/
 ├── index.html          页面入口（含全部 UI 结构）
-├── app.js              根入口：校验 hutao.ico 哈希 + 按 CONFIG_FILES 加载 js/ 子配置
+├── app.js              根入口：校验 assets/hutao.ico 哈希 + 按 CONFIG_FILES 加载 js/ 子配置
 ├── css/style.css       全部样式
+├── assets/             ★ 图标与图片素材集中目录（v1.1.47 起，别再往根目录丢素材）
+│   ├── hutao.ico          应用图标（favicon / 标题栏 / 欢迎页）；多尺寸 PNG 帧，由 tools/gen_icon.py 生成
+│   ├── hutao-logo-300.jpg PDF 水印首选小图（300×300 / 26KB）
+│   └── hutao.jpg          水印原图 + **图标重生成源**（1022×1022）；便携版不入包（见 §8）
 ├── src/                ★ 核心逻辑源片段（14 个，改这里！见 §6.8）
 ├── js/app.js           ⚠ 由 src/ 拼接生成，不要手改
 ├── js/*.js             各语言高亮规则（bash/dockerfile/python/json/xml/yaml/sql/nginx/apache/ini/conf/keepalived/text/promql…）+ file-icons.js（内联 SVG 文件图标）
-├── tools/              split_app.js（拼接/校验）、scope_check.js（作用域安全网）、units.json（拆分基线）
+├── tools/              split_app.js（拼接/校验）、scope_check.js（作用域安全网）、units.json（拆分基线）、gen_icon.py（多尺寸 ico 生成/校验）
 ├── themes/             主题 JSON（可导入/导出）
 ├── backup/             all_backup.py 的产物
 ├── serve.py            本地服务器（no-cache）+ /api/export-pdf
@@ -41,7 +45,7 @@ markdownviewer/
 | `serve.py` | 本地静态服务器（`Cache-Control: no-cache`，改完刷新即生效）+ PDF 导出 |
 | `add_language.py xxx` / `--scan` | 建 `js/xxx.js` 模板、加进根 `app.js` 加载表与 fallback、同步备份脚本 |
 | `all_backup.py` / `packup.py` | 版本备份 zip / 便携版 zip（均会先校验图标哈希） |
-| `compute_icon_hash.py` | 算 `hutao.ico` 的 SHA-256 → 填进 `app.js` 的 `EXPECTED_ICON_HASH` |
+| `compute_icon_hash.py` | 算 `assets/hutao.ico` 的 SHA-256 → 填进 `app.js` 的 `EXPECTED_ICON_HASH` |
 | `update_version.py` | 改 `src/60-ui-init.js` → 自动 `--bundle` → 同步 `index.html` 的 `?v=` |
 | `append_changelog.py` | 向 CHANGELOG **顶部**插入记录（`append_log.py` 是**追加到末尾**，方向相反） |
 
@@ -88,7 +92,7 @@ v1.1.29 起「🎨 主题」已并入：每类设置是可折叠的 `<details cl
 
 ## 3. 启动流程
 
-打开 `index.html` → 加载根 `app.js` → 校验 `hutao.ico` 哈希（失败可跳过）→ 按 `CONFIG_FILES` 逐个加载 `js/` 语言子配置 → 加载 `js/app.js` → 初始化渲染器 / 主题 / 侧边栏 / 搜索。
+打开 `index.html` → 加载根 `app.js` → 校验 `assets/hutao.ico` 哈希（失败可跳过）→ 按 `CONFIG_FILES` 逐个加载 `js/` 语言子配置 → 加载 `js/app.js` → 初始化渲染器 / 主题 / 侧边栏 / 搜索。
 
 ## 4. 如何新增一种代码块语言
 
@@ -470,7 +474,7 @@ body { margin: 0; padding: <bodyPadTopMm>mm <marginH>mm 0; position: relative; b
    而且溢出还会触发**整页缩放**（CTM 变小、页数变多）。想更靠上只能收紧首页上边距。
 4. **logo 必须内联成 data URL**：导出时 HTML 写到临时文件、以 `file://` 打开，相对路径取不到（与正文图片同理，走 `loadPdfLogo`）。
 5. **必须优雅降级**：`file://` 下 `fetch` 被拦截 → 读不到就**不印水印**（回调 `null`），绝不抛错或阻断导出。
-6. 素材：只用 `hutao-logo-300.jpg`（300×300，34KB）；原图 `hutao.jpg` 只在小图缺失时回退 + `downscaleLogoBlob`。改素材时两个文件都要更新。
+6. 素材（都在 `assets/`）：只用 `assets/hutao-logo-300.jpg`（300×300，34KB）；原图 `assets/hutao.jpg` 只在小图缺失时回退 + `downscaleLogoBlob`。改素材时两个文件都要更新。
 7. **三处调用点都要带 logo**（`exportCurrentPdf`、`refreshPdfPreview`、`generatePdfPreview`），否则会出现「预览没有、导出才有」。
 
 **PDF 引擎：用系统自带的 Edge / Chrome，不要用 Prince（v1.1.03 起）**：Prince 免费授权会在右上角**强制盖 "Prince" 水印**，
@@ -719,22 +723,22 @@ python serve.py          # → http://localhost:8000
 
 ### 哈希校验
 
-改了 `hutao.ico` 必须 `python compute_icon_hash.py`，并把输出填进 `app.js` 的 `EXPECTED_ICON_HASH`。
+改了 `assets/hutao.ico` 必须 `python tools/gen_icon.py` 重新生成（或多尺寸换图后）再跑 `python compute_icon_hash.py`，并把输出填进 `app.js` 的 `EXPECTED_ICON_HASH`。
 
 ## 8. 打包发布
 
 `python packup.py` → `markdown-viewer-portable.zip`（发给终端用户，双击 `index.html` 即可用）。
 
-入包内容：`index.html`、`app.js`、`hutao.ico`、`hutao-logo-300.jpg`、`serve.py`、
-`start.*` / `setup-env.*` / `README.md` / `ENVIRONMENT.md` / `sample.md`，以及 `css/`、`js/`、`themes/` 三个目录；
-`src/`、`tools/`、各 .py 构建脚本与 `AGENTS.md`/`CHANGELOG.md` **故意不入包**（开发与文档用）；原图 `hutao.jpg` 同样不入包（登记在 `packup.py` 的 `EXCLUDED_ASSETS`）。
+入包内容：`index.html`、`app.js`、`assets/hutao.ico`、`assets/hutao-logo-300.jpg`、`serve.py`、
+`start.*` / `setup-env.*` / `README.md` / `ENVIRONMENT.md` / `sample.md`，以及 `css/`、`js/`、`themes/`、`assets/` 四个目录；
+`src/`、`tools/`、各 .py 构建脚本与 `AGENTS.md`/`CHANGELOG.md` **故意不入包**（开发与文档用）；原图 `assets/hutao.jpg` 同样不入包（登记在 `packup.py` 的 `EXCLUDED_ASSETS`）。
 
 打包前过三道校验，任何一道不过都直接不出包：
-① `hutao.ico` 哈希 == `app.js` 的 `EXPECTED_ICON_HASH`（错了应用起不来）；② 必需文件齐全；
+① `assets/hutao.ico` 哈希 == `app.js` 的 `EXPECTED_ICON_HASH`（错了应用起不来）；② 必需文件齐全；
 ③ **运行时素材自检** —— 扫 `index.html`/`app.js`/`js/app.js`/`css/style.css` 里的相对路径素材，
 「磁盘上有、却没进清单」就报错退出。
 
-> ⚠️ ③ 是踩坑后加的：`hutao-logo-300.jpg` 曾被漏掉，而 `loadPdfLogo` 是**优雅降级**
+> ⚠️ ③ 是踩坑后加的：`assets/hutao-logo-300.jpg` 曾被漏掉，而 `loadPdfLogo` 是**优雅降级**
 > （读不到就不印水印、不报错），于是便携版导出 PDF **静默没有 logo**，极难发现。
 > 新增素材（换图、加图标、加字体）不必改代码，但**必须加进 `packup.py` 的清单**，否则自检会拦下。
 

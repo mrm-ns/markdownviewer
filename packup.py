@@ -7,12 +7,12 @@
 会生成：
     markdown-viewer-portable.zip
 
-打包内容 = 根目录的必需文件 + ROOT_FILES + DIRS 三个目录（css / js / themes）。
+打包内容 = 根目录的必需文件 + ROOT_FILES + DIRS 目录（css / js / themes / assets）。
 `src/`、`tools/` 与各种 .py 构建脚本**故意不入包** —— 它们是开发用的，终端用户不需要
 （`serve.py` 例外：PDF 导出要靠它）。
 
 打包前会做三项校验，任何一项不过都直接退出（宁可不出包，也不能出坏包）：
-  1. 图标哈希：hutao.ico 的 SHA-256 必须等于 app.js 里的 EXPECTED_ICON_HASH
+  1. 图标哈希：assets/hutao.ico 的 SHA-256 必须等于 app.js 里的 EXPECTED_ICON_HASH
      —— 它错了应用连启动都过不去；
   2. 必需根文件存在（见 REQUIRED_ROOT）；
   3. **运行时素材自检**：源码（index.html / app.js / js/app.js / css/style.css）里
@@ -43,7 +43,7 @@ OUTPUT = os.path.join(BASE, 'markdown-viewer-portable.zip')
 REQUIRED_ROOT = [
     'index.html',
     'app.js',
-    'hutao.ico',          # index.html 的 favicon + 根 app.js 的哈希校验对象
+    'assets/hutao.ico',   # index.html 的 favicon + 根 app.js 的哈希校验对象
     'serve.py',           # PDF 导出接口
 ]
 
@@ -56,8 +56,8 @@ OPTIONAL_ROOT = [
     'start.sh',
     'setup-env.bat',
     'setup-env.ps1',
-    'hutao-logo-300.jpg',     # PDF 水印首选的小图，见 AGENTS.md §6.16
-                              # 原图 hutao.jpg 故意不入包，见 EXCLUDED_ASSETS
+    'assets/hutao-logo-300.jpg',  # PDF 水印首选的小图，见 AGENTS.md §6.16
+                                  # 原图 assets/hutao.jpg 故意不入包，见 EXCLUDED_ASSETS
 ]
 
 # 需要整体打包的目录（递归包含其下所有文件）
@@ -65,22 +65,25 @@ DIRS = [
     'css',
     'js',        # 含 js/app.js 核心逻辑 + 各语言高亮规则 + file-icons.js
     'themes',
+    'assets',    # 图标与图片素材（v1.1.47 起集中放在这里）
 ]
 
 # 运行时素材自检：扫描这些源码，抽出相对路径素材引用
 # 故意不进便携版的素材（源码里仍有相对路径引用，所以校验 3 必须认得它们）。
-#   hutao.jpg —— PDF 水印原图（1022×1022 / 127KB）。便携版只用预压缩的 hutao-logo-300.jpg
-#   （300×300 / 26KB，base64 后 34KB）；把原图也塞进包只会让每次发布白白多 127KB，
-#   且 `loadPdfLogo` 的「小图读不到 → 回退原图」这条路径在便携版里根本不会走到。
+#   assets/hutao.jpg —— PDF 水印原图（1022×1022 / 127KB）。便携版只用预压缩的
+#   assets/hutao-logo-300.jpg（300×300 / 26KB，base64 后 34KB）；把原图也塞进包只会让每次发布
+#   白白多 127KB，且 `loadPdfLogo` 的「小图读不到 → 回退原图」这条路径在便携版里根本不会走到。
 #   回退逻辑本身保留（开发目录 / 自定义部署仍可能需要原图）。
+#   它同时是 icons/水印的**重生成源**（tools/gen_icon.py 从它 LANCZOS 缩放出 ICO 各帧），
+#   所以源码备份仍保留该文件，只是便携版不带。
 EXCLUDED_ASSETS = {
-    'hutao.jpg': 'PDF 水印原图，便携版改用 hutao-logo-300.jpg',
+    'assets/hutao.jpg': 'PDF 水印原图，便携版改用 assets/hutao-logo-300.jpg',
 }
 
 ASSET_EXT = ('.ico', '.jpg', '.jpeg', '.png', '.svg', '.gif', '.webp', '.woff', '.woff2')
 SCAN_SOURCES = ['index.html', 'app.js', 'js/app.js', 'css/style.css']
 
-ICON_PATH = os.path.join(BASE, 'hutao.ico')
+ICON_PATH = os.path.join(BASE, 'assets', 'hutao.ico')
 APP_JS_PATH = os.path.join(BASE, 'app.js')
 
 
@@ -105,7 +108,10 @@ def collect_files():
         for root, _, names in os.walk(dir_path):
             for name in names:
                 rel = os.path.relpath(os.path.join(root, name), BASE)
-                files.add(rel.replace('\\', '/'))
+                rel = rel.replace('\\', '/')
+                if rel in EXCLUDED_ASSETS:   # 目录里出现「故意不入包」的素材就跳过
+                    continue
+                files.add(rel)
     return files, missing_required, missing_optional
 
 
@@ -153,8 +159,8 @@ if expected == 'replace_with_sha256':
     sys.exit(1)
 
 if icon_hash.lower() != expected:
-    print('错误：hutao.ico 的哈希与 app.js 中的 EXPECTED_ICON_HASH 不一致。')
-    print(f'当前 hutao.ico SHA-256: {icon_hash}')
+    print('错误：assets/hutao.ico 的哈希与 app.js 中的 EXPECTED_ICON_HASH 不一致。')
+    print(f'当前 assets/hutao.ico SHA-256: {icon_hash}')
     print(f'app.js 中配置的哈希:   {expected}')
     sys.exit(1)
 print('✓ 图标哈希校验通过')

@@ -35,7 +35,8 @@ os.makedirs(BACKUP_DIR, exist_ok=True)
 OUTPUT = os.path.join(BACKUP_DIR, f'markdown-viewer-v{VERSION}.zip')
 
 # ---------- 图标哈希校验（保持不变） ----------
-ICON_PATH = os.path.join(BASE, 'hutao.ico')
+# v1.1.47：图标与图片素材集中在 assets/ 目录（见 AGENTS.md §2 项目结构）。
+ICON_PATH = os.path.join(BASE, 'assets', 'hutao.ico')
 APP_JS_PATH = os.path.join(BASE, 'app.js')
 
 with open(ICON_PATH, 'rb') as f:
@@ -55,8 +56,8 @@ if expected == 'replace_with_sha256':
     sys.exit(1)
 
 if icon_hash.lower() != expected:
-    print('错误：hutao.ico 的哈希与 app.js 中的 EXPECTED_ICON_HASH 不一致。')
-    print(f'当前 hutao.ico SHA-256: {icon_hash}')
+    print('错误：assets/hutao.ico 的哈希与 app.js 中的 EXPECTED_ICON_HASH 不一致。')
+    print(f'当前 assets/hutao.ico SHA-256: {icon_hash}')
     print(f'app.js 中配置的哈希:   {expected}')
     sys.exit(1)
 
@@ -65,10 +66,12 @@ print('图标哈希校验通过，开始备份...')
 # ---------- 自动收集所有文件（排除 backup 目录与构建产物） ----------
 # 构建产物（packup.py 生成的便携版 zip）是「打包出来的东西」，不属于源码快照：
 # 留在里面会让每份备份都白胖 300KB 以上，也会随备份一路传下去。
-SKIP_ROOT_FILES = {'markdown-viewer-portable.zip', 'hutao.jpg', 'BUG.md'}
-# hutao.jpg 是 PDF 水印的**原图**（1022×1022 / 127KB）：正文与便携包都不用它，
-# 便携包只用预压缩的 hutao-logo-300.jpg（packup.py 的 EXCLUDED_ASSETS 登记的是同一件事）。
-# 它同样不属于源码快照 —— 每份备份白白多 127KB，回滚时也用不上。
+SKIP_ROOT_FILES = {'markdown-viewer-portable.zip', 'BUG.md'}
+# v1.1.47 起图标与图片素材集中在 assets/：assets/hutao.ico 是应用图标（哈希校验对象），
+# assets/hutao-logo-300.jpg 是 PDF 水印小图，assets/hutao.jpg 是**图标重生成源**
+# （tools/gen_icon.py 从它 LANCZOS 缩放出 ICO 各帧）—— 三份都留在源码备份里，
+# 否则换机器回滚后就再也生成不出同款图标。便携版那边只排除 assets/hutao.jpg
+# （packup.py 的 EXCLUDED_ASSETS 登记的是同一件事：终端用户用不到重生成源）。
 # BUG.md 是**本机的临时缺陷清单**（文件头写明「不保存、不上传，修完即删」）：
 # 它属于开发过程的便签，不是源码快照的一部分 —— 混进备份会让「回滚到某版本」带上
 # 一份别的机器上根本不存在的待办，所以与构建产物同一口径，顶层直接跳过。

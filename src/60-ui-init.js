@@ -232,7 +232,8 @@
       });
 
 
-    document.getElementById('btn-open-folder').addEventListener('click', async function () {
+    // 打开文件夹：先走目录选择器（可写回磁盘），失败/取消再退回 webkitdirectory 输入框
+    const openFolderFlow = async function () {
       let result = false;
       try {
         result = await openDirectoryPicker();
@@ -245,7 +246,15 @@
         folderInput.value = '';
         folderInput.click();
       }
-    });
+    };
+    document.getElementById('btn-open-folder').addEventListener('click', openFolderFlow);
+
+    // 欢迎页（v1.1.46）：空状态里的两个行动入口只做转发，不复制打开逻辑。
+    // 节点用 if 判空 —— 欢迎页节点若被移除，这里不该抛错拖垮整页初始化。
+    const welcomeOpenFile = document.getElementById('welcome-open-file');
+    if (welcomeOpenFile) welcomeOpenFile.addEventListener('click', openSingleFile);
+    const welcomeOpenFolder = document.getElementById('welcome-open-folder');
+    if (welcomeOpenFolder) welcomeOpenFolder.addEventListener('click', openFolderFlow);
 
       // 「默认目录 ▾」下拉：打开默认目录 / 设定默认目录
       var defaultDirMenuBtn = document.getElementById('btn-default-dir-menu');
@@ -2344,7 +2353,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.45)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.46)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

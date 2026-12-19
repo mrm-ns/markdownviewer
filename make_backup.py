@@ -37,7 +37,7 @@ OUTPUT = os.path.join(BACKUP_DIR, f'markdown-viewer-v{VERSION}.zip')
 FILES = [
     'index.html',
     'app.js',
-    'hutao.ico',
+    'assets/hutao.ico',
     'compute_icon_hash.py',
     'css/style.css',
     'js/app.js',
@@ -64,7 +64,7 @@ FILES = [
 ]
 
 # 校验图标哈希，避免备份/分发出去后因哈希不匹配无法启动
-ICON_PATH = os.path.join(BASE, 'hutao.ico')
+ICON_PATH = os.path.join(BASE, 'assets', 'hutao.ico')
 APP_JS_PATH = os.path.join(BASE, 'app.js')
 
 with open(ICON_PATH, 'rb') as f:
