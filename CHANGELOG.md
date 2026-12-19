@@ -1,5 +1,17 @@
 ---
 
+## [v1.1.45] - 2026-11-23
+### 新增
+- 整页编辑（`#page-editor`）打开时自动定位到「正文当前正在读的那一行」：先按大纲同款判定线（`OUTLINE_ACTIVE_OFFSET` = 96px，与 `updateOutlineActive()` 同口径）取 `.content` 视口顶部的源码行，再让 `textarea` 滚到该行、光标落在该行行首。读到中段点「编辑整页」不用再自己滚回去找那一段。
+- 定位优先用镜像测量（`pageEditorMirrorScrollTop`）：隐藏 div 从 `getComputedStyle(textarea)` 抄字体/字号/行高/字距/`tab-size`/`overflow-wrap`，宽度取 `clientWidth − paddingLeft − paddingRight`（已排除滚动条），塞入「目标行之前的源码 + 零宽标记」，`marker.offsetTop` 即精确滚动量；超过 `PAGE_EDITOR_MIRROR_MAX_CHARS`（200k 字符）或镜像构造失败时回退「行号 × 行高」估算（`pageEditorEstimatedScrollTop`）；宁可差几行也不让编辑面停在第 1 行。
+- 新增 `tests/page_editor_scroll_selfcheck.js`（68 项，真实求值 `pickSourceLineAtPoint` / `sourceLineStartOffset` / `collectSourceLineBlocks` / `resolvePageEditorLine` / `pageEditorScrollTopForLine` / `pageEditorMirrorScrollTop` / `applyPageEditorInitialSelection` / `openPageEditor` / `closePageEditorNow`，用最小 DOM 桩断言）；同时支持 `REVERSE=1`（断言取反）与 `MUTATE_FIRSTLINE=1`（把定位改回固定第 1 行时自测必须变红）。
+### 优化
+- 定位与优先级：`textarea` 的行首偏移和 `scrollTop` 一起给（只滚不落光标的话一按键就被浏览器拉回光标行）；顺序固定为「先读判定线（`.content` 还没被 `page-editor-open` 锁住）→ 弹层可见 → 写 `scrollTop` + `setSelectionRange`」，隐藏节点量不到布局，两步不能合并。
+- 「定位不算修改」：不碰 `textarea.value`、不派发 `input` 事件，状态行与「未保存」标记仍只由内容是否真的变化决定，不会误触发两步放弃流程；`pageEditorTargetLine` 在 `closePageEditorNow()` 里清空，下一篇不继承上一次定位。
+- 「已打开 → 只 `textarea.focus()` 再 return」分支原样保留：重复点「编辑整页」不会把用户正在滚的编辑面拽走。
+### 说明
+- 真渲染验证（`serve.py` + 内置浏览器，249 行 / 329 行长文档各一次）：滚到中段打开 → 编辑面顶部就是正文顶部那段、光标在该行行首（col 0）、`textarea.value` 与原文逐字节一致、「未保存」未触发；滚回顶部重开 → 显示第 1 行；含 1220 字符长 URL 的软换行段落单独验证：目标行与光标都在该 URL 行，编辑面顶部显示的也是它（镜像探测 `topLine = 166` 与实现一致）。没有外部依赖、不改变导出/保存路径。
+
 ## [v1.1.44] - 2026-11-23
 ### 新增
 - **统一测试入口 `tests/run_all.js`（v1.1.44）**：一次跑完 8 个 `tests/*_selfcheck.js` + `tools/test_table_cells.js`，先正向、再 `REVERSE=1` 反向，逐项打印测试名称 / 退出状态 / 结果，最后给汇总表；任一正向失败、反向行为异常、进程错误、超时或信号终止都令整体非零退出（原来 9 个脚本各跑各的，§6 的 26 条回归没有统一闸门）。

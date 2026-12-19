@@ -114,6 +114,9 @@
   // 打开弹层时**属于哪一份文档**。切换文档后 state.currentPath 已经变了，而 textarea 里还是上一篇的内容，
   // 此时保存会把上一篇写进新文件（写盘按 state.currentPath 找句柄）—— 所以保存前必须比对路径。
   let pageEditorPath = '';
+  // v1.1.45 打开时要定位到的源码行（0-based）。在加 page-editor-open 锁之前读好，
+  // 弹层可见后才用它落光标；关闭时必须清空，避免下一篇文档继承上一次的定位。
+  let pageEditorTargetLine = 0;
   // 状态行（行数/字符数是 O(n)）在大文件上每按键都算会掉帧，input 里做 150ms 防抖
   let pageEditorStatusTimer = null;
 
@@ -190,6 +193,124 @@
     }
   }
 
+  // ---------- v1.1.45 打开整页编辑时的定位（像素 → 行号见 src/24-core-files.js） ----------
+  // 只滚不落光标没用：一按键浏览器就把光标所在行滚进视野，等于白滚 —— 所以行首偏移与 scrollTop
+  // 必须一起给。**定位不算修改**：绝不碰 textarea.value、绝不派发 input 事件（状态行、
+  // 「未保存」标记、pageEditorOriginal 比对全靠「内容是否真的变了」这一条）。
+  function pageEditorEstimatedScrollTop(textarea, src, lineIndex) {
+    // 兜底：行号 × 行高（软换行多时偏小，但宁可差几行也不能不滚）
+    let lineHeight = 0;
+    try {
+      const cs = typeof window !== 'undefined' && window.getComputedStyle
+        ? window.getComputedStyle(textarea) : null;
+      if (cs) {
+        const raw = parseFloat(cs.lineHeight);
+        if (raw > 0) lineHeight = raw;
+        if (!lineHeight) {
+          const fontSize = parseFloat(cs.fontSize);
+          lineHeight = (fontSize > 0 ? fontSize : 13.5) * 1.6;
+        }
+      }
+    } catch (e) {
+      lineHeight = 0;
+    }
+    if (!lineHeight) lineHeight = 13.5 * 1.6;
+    let top = lineIndex * lineHeight;
+    // 夹到可滚范围（没量到 scrollHeight 就不夹）
+    const maxTop = (typeof textarea.scrollHeight === 'number' && typeof textarea.clientHeight === 'number')
+      ? textarea.scrollHeight - textarea.clientHeight : -1;
+    if (maxTop > 0 && top > maxTop) top = maxTop;
+    return Math.max(0, Math.round(top));
+  }
+
+  // 路线 A：镜像测量。隐藏 div 复制 textarea 的**实际**样式与内容宽度，塞入「目标行之前的源码 +
+  // 一个标记」，标记的 offsetTop 即精确 scrollTop。样式一律从 getComputedStyle 读，不重抄常数
+  // —— 设置里能改代码字号。构造失败返回 null 交给兜底。
+  function pageEditorMirrorScrollTop(textarea, src, lineIndex) {
+    if (typeof document.createElement !== 'function' || !document.body) return null;
+    let cs = null;
+    try {
+      cs = typeof window !== 'undefined' && window.getComputedStyle
+        ? window.getComputedStyle(textarea) : null;
+    } catch (e) {
+      return null;
+    }
+    if (!cs) return null;
+    const padLeft = parseFloat(cs.paddingLeft) || 0;
+    const padRight = parseFloat(cs.paddingRight) || 0;
+    // clientWidth 已排除滚动条；再减左右 padding 得到文本实际可用宽度
+    const contentWidth = (textarea.clientWidth || 0) - padLeft - padRight;
+    if (!(contentWidth > 0)) return null;
+    const mirror = document.createElement('div');
+    mirror.style.position = 'absolute';
+    mirror.style.left = '-99999px';
+    mirror.style.top = '0';
+    mirror.style.visibility = 'hidden';
+    mirror.style.pointerEvents = 'none';
+    mirror.style.boxSizing = 'border-box';
+    mirror.style.width = contentWidth + 'px';
+    mirror.style.margin = '0';
+    mirror.style.padding = '0';
+    mirror.style.border = '0';
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.overflowWrap = 'anywhere';
+    mirror.style.wordBreak = 'normal';
+    mirror.style.fontFamily = cs.fontFamily;
+    mirror.style.fontSize = cs.fontSize;
+    mirror.style.fontWeight = cs.fontWeight;
+    mirror.style.fontStyle = cs.fontStyle;
+    mirror.style.lineHeight = cs.lineHeight;
+    mirror.style.letterSpacing = cs.letterSpacing;
+    const tabSize = cs.tabSize || (typeof cs.getPropertyValue === 'function' ? cs.getPropertyValue('tab-size') : '');
+    if (tabSize) mirror.style.tabSize = tabSize;
+    // 目标行之前的源码（不含目标行本身），末尾接一个标记：标记的 offsetTop = 目标行顶边
+    mirror.textContent = src.slice(0, sourceLineStartOffset(src, lineIndex));
+    const marker = document.createElement('span');
+    // 零宽字符：不产生可见宽度，只在目标行建立行盒（目标行为空行时也能量到位置）
+    marker.textContent = '\u200b';
+    mirror.appendChild(marker);
+    document.body.appendChild(mirror);
+    let top = null;
+    try {
+      top = marker.offsetTop;
+    } finally {
+      // 无论量到什么都要摘掉，绝不留一个整篇源码的镜像挂在 DOM 上
+      if (mirror.parentNode) mirror.parentNode.removeChild(mirror);
+    }
+    return typeof top === 'number' && isFinite(top) ? top : null;
+  }
+
+  // 打开时的唯一定位实现：优先镜像测量（准确），失败/超大文件回退比例估算
+  function pageEditorScrollTopForLine(textarea, lineIndex) {
+    const src = String(textarea.value == null ? '' : textarea.value);
+    const line = Math.max(0, Math.floor(Number(lineIndex) || 0));
+    if (line <= 0 || !src) return 0;
+    if (src.length > PAGE_EDITOR_MIRROR_MAX_CHARS) {
+      return pageEditorEstimatedScrollTop(textarea, src, line);
+    }
+    try {
+      const measured = pageEditorMirrorScrollTop(textarea, src, line);
+      if (measured != null) return Math.max(0, Math.round(measured));
+    } catch (e) {
+      // 镜像构造异常（样式读不到 / DOM 不可用）→ 回退估算，不阻断打开
+    }
+    return pageEditorEstimatedScrollTop(textarea, src, line);
+  }
+
+  // 弹层已可见之后调用：光标落在目标行行首 + 编辑面滚到该行。
+  // 顺序：先落光标再写 scrollTop —— 浏览器可能为了露出光标自动滚一次，最后一步必须是我们算的值。
+  function applyPageEditorInitialSelection(textarea) {
+    if (!textarea) return;
+    const line = pageEditorTargetLine || 0;
+    const offset = sourceLineStartOffset(textarea.value, line);
+    try {
+      textarea.setSelectionRange(offset, offset);
+    } catch (e) {
+      // 某些环境不支持 setSelectionRange，忽略
+    }
+    textarea.scrollTop = line > 0 ? pageEditorScrollTopForLine(textarea, line) : 0;
+  }
+
   function openPageEditor() {
     if (state.currentText == null) {
       toast('请先打开一个文档');
@@ -198,11 +319,14 @@
     const overlay = document.getElementById('page-editor');
     const textarea = document.getElementById('page-editor-textarea');
     if (!overlay || !textarea) return;
-    // 已经打开：只把焦点交回编辑框，绝不覆盖正在写的内容
+    // 已经打开：只把焦点交回编辑框，绝不覆盖正在写的内容（也绝不重新定位：会把用户正在滚的编辑面拽走）
     if (!overlay.hidden) {
       textarea.focus();
       return;
     }
+    // v1.1.45：判定线必须在这里读 —— 下面的 classList.add('page-editor-open') 会锁住 .content 的
+    // overflow，锁后滚动状态有被清零的风险；而隐藏的 textarea 又量不到 clientWidth。
+    pageEditorTargetLine = resolvePageEditorLine();
     // 统一换行：CRLF 会让「行数 / 字符数」与光标位置都难以对齐（与 startEditCodeFile 同口径）。
     // 只有真的保存才写回，所以 CRLF 文件不编辑就永远不会被改写。
     pageEditorOriginal = (state.currentText || '').replace(/\r\n/g, '\n');
@@ -220,12 +344,8 @@
     document.body.classList.add('page-editor-open');
     updatePageEditorStatus();
     textarea.focus();
-    try {
-      textarea.setSelectionRange(0, 0);
-    } catch (e) {
-      // 某些环境不支持 setSelectionRange，忽略
-    }
-    textarea.scrollTop = 0;
+    // 定位：滚到「当前正在读的那一行」并把光标放到该行行首（算不出 → 保持原行为停在第 1 行）
+    applyPageEditorInitialSelection(textarea);
     // v1.1.43 层栈：Esc 交给 requestClosePageEditor() —— 它内含「二次确认丢弃」，
     // 所以第一次 Esc 只武装 stage、**不退出栈**（一按只影响一层，正是这里要的行为）。
     pushLayer('page-editor', requestClosePageEditor);
@@ -241,6 +361,7 @@
     pageEditorOriginal = '';
     pageEditorPath = '';
     pageEditorDiscardArmed = false;
+    pageEditorTargetLine = 0;
     if (pageEditorStatusTimer) {
       clearTimeout(pageEditorStatusTimer);
       pageEditorStatusTimer = null;

@@ -25,6 +25,7 @@ const ROOT = path.resolve(__dirname, '..');
 const utilSrc = fs.readFileSync(path.join(ROOT, 'src', '10-core-util.js'), 'utf8');
 const themeSrc = fs.readFileSync(path.join(ROOT, 'src', '50-ui-theme.js'), 'utf8');
 const fenceSrc = fs.readFileSync(path.join(ROOT, 'src', '30-core-fence.js'), 'utf8');
+const filesSrc = fs.readFileSync(path.join(ROOT, 'src', '24-core-files.js'), 'utf8');
 const blockSrc = fs.readFileSync(path.join(ROOT, 'src', '31-core-block.js'), 'utf8');
 const initSrc = fs.readFileSync(path.join(ROOT, 'src', '60-ui-init.js'), 'utf8');
 const bundled = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
@@ -107,10 +108,17 @@ const THEME_OPEN = ['openSettingsDrawer', 'closeSettingsDrawer',
   'openPdfPreviewModal', 'closePdfPreviewModal',
   'openImageLightbox', 'closeImageLightbox'];
 const FENCE_OPEN = ['isPageEditorOpen', 'isPageEditorDirty', 'updatePageEditorStatus',
-  'openPageEditor', 'closePageEditorNow', 'requestClosePageEditor'];
+  'openPageEditor', 'closePageEditorNow', 'requestClosePageEditor',
+  // v1.1.45 打开时定位：openPageEditor 会调用这四个（见 src/30-core-fence.js）
+  'pageEditorEstimatedScrollTop', 'pageEditorMirrorScrollTop',
+  'pageEditorScrollTopForLine', 'applyPageEditorInitialSelection'];
+// v1.1.45 定位的纯逻辑部分在 24-core-files.js（像素 → 行号 / 行号 → 字符偏移）
+const FILES_POS = ['pickSourceLineAtPoint', 'sourceLineStartOffset',
+  'collectSourceLineBlocks', 'resolvePageEditorLine'];
 const bodies = [
   ...THEME_OPEN.map((n) => grab(themeSrc, n)),
   ...FENCE_OPEN.map((n) => grab(fenceSrc, n)),
+  ...FILES_POS.map((n) => grab(filesSrc, n)),
   grab(initSrc, 'hideCtxMenu'),
   grab(initSrc, 'escapeContentCtxMenuLayer'),
   grab(initSrc, 'hideContentCtxMenu')
@@ -199,11 +207,15 @@ function makeEnv() {
     'resetImageLightboxZoom', 'refreshImageLightboxZoomLabel', 'generatePdfPreview',
     'renderSettingsEditor', 'renderAppearanceSwitch', 'renderThemeEditor', 'renderPdfThemeEditor',
     'cancelCtxSubmenuClose', 'closeCtxSubmenu', 'hideInsertPreview', 'applySourceChange',
+    'window',
     'const layerStack = [];\n' + stackSrc + '\n' +
     'var imageLightboxDrag = null;\n' +
     "var pdfPreviewObjectUrl = '';\n" +
     "let pageEditorOriginal = '', pageEditorDiscardArmed = false, pageEditorPath = '';\n" +
     'var pageEditorStatusTimer = null;\n' +
+    'let pageEditorTargetLine = 0;\n' +
+    'const OUTLINE_ACTIVE_OFFSET = 96;\n' +
+    'const PAGE_EDITOR_MIRROR_MAX_CHARS = 200000;\n' +
     'var ctxMenu = null, ctxTarget = null;\n' +
     'var contentCtxMenu = null, contentContextTarget = null, contentInsertBlock = null;\n' +
     'var contentLineAtPoint = null, contentBlankCtx = null;\n' +
@@ -225,6 +237,7 @@ function makeEnv() {
     '  getVars: function () { return { ctxTarget: ctxTarget, contentContextTarget: contentContextTarget }; }\n' +
     '};\n'
   );
+  const win = { getComputedStyle: () => null, scrollY: 0, innerHeight: 800, addEventListener() {} };
   const api = factory(
     doc, state,
     (m) => calls.toasts.push(m),
@@ -240,7 +253,8 @@ function makeEnv() {
     () => {},
     () => {},
     () => {},
-    () => { calls.applied++; }
+    () => { calls.applied++; },
+    win
   );
   return { api, doc, ids, calls, state };
 }

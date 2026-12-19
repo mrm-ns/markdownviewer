@@ -2344,7 +2344,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.44)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.45)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();

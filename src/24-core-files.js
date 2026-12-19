@@ -1698,6 +1698,84 @@
     window.addEventListener('resize', scheduleOutlineActiveUpdate);
   }
 
+  // ---------- 整页编辑打开时的定位（v1.1.45） ----------
+  // 阅读位置本来就在 DOM 里（每个块都带 data-source-line），但整页编辑打开时固定停在第 1 行 ——
+  // 读到文档中段点「编辑整页」，得自己滚回刚才那一段，文档越长越难找。
+  //
+  // 三个阶段，顺序**不能挪**（判定线必须在 body 加 page-editor-open 之前读：
+  // 锁住 .content 的 overflow 后滚动状态有被清零的风险；隐藏节点又量不到 clientWidth）：
+  //   ① resolvePageEditorLine() —— 读 .content 的判定线（与大纲高亮同口径：OUTLINE_ACTIVE_OFFSET）
+  //   ② overlay.hidden = false  —— 弹层可见后 textarea 才有真实内容宽度
+  //   ③ applyPageEditorInitialSelection()（src/30-core-fence.js）—— 镜像测量 scrollTop + 光标落行首
+  //
+  // 「像素 → 行号」「行号 → 行首字符偏移」两个纯函数放在本文件：判定线口径与 data-source-line
+  // 收集都在这里，纯逻辑也方便桩数组断言；30-core-fence.js 拼接在后，可直接调用。
+  const PAGE_EDITOR_MIRROR_MAX_CHARS = 200000;
+
+  // 像素 → 源码行：blocks 按文档顺序给出 [{line, top, bottom}]，取「顶边 ≤ 判定线」的**最后一个**块。
+  // 判定线落在两块之间 → 上一块（不是下一块）；空集合 / 全在判定线下方 → 0（= 第 1 行）。
+  function pickSourceLineAtPoint(blocks, lineY) {
+    let line = 0;
+    (blocks || []).forEach(function (b) {
+      if (!b) return;
+      if (b.top <= lineY) line = b.line;
+    });
+    return line;
+  }
+
+  // 行号（0-based）→ 该行行首在源码里的字符偏移；越界回落到末尾（setSelectionRange 不能越界）
+  function sourceLineStartOffset(text, lineIndex) {
+    const src = String(text == null ? '' : text);
+    const line = Math.max(0, Math.floor(Number(lineIndex) || 0));
+    let offset = 0;
+    let n = 0;
+    while (n < line) {
+      const next = src.indexOf('\n', offset);
+      if (next < 0) return src.length;
+      offset = next + 1;
+      n++;
+    }
+    return Math.min(offset, src.length);
+  }
+
+  // 收集正文块的像素坐标（文档顺序，**含嵌套块**：列表项 / 表格单元格 / 引用里的段落
+  // 各有自己的 data-source-line，越靠内层换算越精确）。
+  function collectSourceLineBlocks() {
+    const body = document.getElementById('markdown-body');
+    if (!body || !body.querySelectorAll) return [];
+    const blocks = [];
+    body.querySelectorAll('[data-source-line]').forEach(function (el) {
+      const line = parseInt(el.getAttribute('data-source-line'), 10);
+      if (isNaN(line) || line < 0) return;
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!rect) return;
+      blocks.push({ line: line, top: rect.top, bottom: rect.bottom });
+    });
+    return blocks;
+  }
+
+  // 判定线正在读的源码行；0 = 正文在顶部 / 算不出（调用方保持「第 1 行」的历史行为）
+  function resolvePageEditorLine() {
+    try {
+      const scrollEl = document.querySelector('.content');
+      // 正文还在顶部：判定线会落在正文前几个块上，取到的「当前行」是 2~3 行而不是第 1 行 ——
+      // 打开编辑面就跳过去反而不符合预期，明确保持第 1 行。
+      const scrolled = Math.max(
+        scrollEl ? (scrollEl.scrollTop || 0) : 0,
+        (typeof window !== 'undefined' && window.scrollY) || 0
+      );
+      if (scrolled <= 0) return 0;
+      const refRect = (scrollEl || document.documentElement).getBoundingClientRect();
+      const lineY = refRect.top + OUTLINE_ACTIVE_OFFSET;
+      const blocks = collectSourceLineBlocks();
+      if (!blocks.length) return 0;
+      return pickSourceLineAtPoint(blocks, lineY);
+    } catch (e) {
+      // 量不出来不能让「打开编辑面」跟着失败：回落到第 1 行
+      return 0;
+    }
+  }
+
   // ---------- 阅读现场落盘（滚动时节流写，离开页面前立刻写） ----------
   let readingSaveTimer = 0;
 
