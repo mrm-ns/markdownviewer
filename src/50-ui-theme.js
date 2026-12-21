@@ -554,6 +554,10 @@
     // 代码块自动折行（设置抽屉，v1.1.40）：默认开启，只有显式存过 false 才是关
     const codeWrapToggle = document.getElementById('code-wrap-toggle');
     if (codeWrapToggle) codeWrapToggle.checked = state.settings.codeWrap !== false;
+    // 工作区根路径（设置抽屉，v1.1.47）：它不在 state.settings 里（见 12-core-state.js 的注释），
+    // 但「设置 → 控件」的唯一回填出口仍是这里，所以照样在这里写一处。
+    const workspaceRootInput = document.getElementById('workspace-root-input');
+    if (workspaceRootInput) workspaceRootInput.value = state.workspaceRoot || '';
   }
 
 

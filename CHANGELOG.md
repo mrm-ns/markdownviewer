@@ -1,5 +1,21 @@
 ---
 
+## [v1.1.47] - 2026-11-25
+### 新增
+- **系统绝对路径（BUG.md BUG-01）**：设置抽屉「🔗 路径与链接」新增「工作区根目录的系统绝对路径」录入项（保存 / 清除各一键），默认目录下拉新增「🧭 工作区根路径…」主动入口。设置后右键「📋 复制文件路径」会拼出 `D:\notes\a.md` 这类系统绝对路径；未设置时仍复制工作区相对路径，并在菜单文案与 toast 里讲清「未设置工作区根路径，无法拼出系统绝对路径」。浏览器出于隐私不暴露所选文件夹的系统路径，所以这一项由用户手动填写一次，存在独立 localStorage 键（`markdown-viewer-workspace-root`），随时可改可清；另支持 `index.html?root=D:\notes` 由快捷方式带入。打开文件夹 / 设定默认目录成功后会在未设置时顺带询问一次（可取消，不阻断目录打开）。
+- **素材集中到 `assets/`**：`hutao.ico` / `hutao-logo-300.jpg` / `hutao.jpg` 三份图标与水印素材从根目录移入新的 `assets/` 目录，根目录不再散落素材；代码、脚本与文档的引用一并同步。
+- **`tools/gen_icon.py`**：从 `assets/hutao.jpg` 重新生成 6 帧 PNG ICO（16 / 24 / 32 / 48 / 64 / 128，每档独立 LANCZOS 缩放），自带 `--verify`（解 ICO 目录逐帧取图、比对尺寸与体积）。
+### 修复
+- **工作区根路径可以「选」了（BUG.md BUG-02，2026-11-26 补齐，版本号仍是 v1.1.47）**：设置抽屉「🔗 路径与链接」的输入框旁、以及「🧭 工作区根路径…」弹层里各新增「📁 选择目录」按钮 —— 点击后由本地服务器 `serve.py` 弹出**系统原生文件夹对话框**，选中的目录即作为工作区根路径，直接回填并保存（写入仍只走 `saveWorkspaceRoot()` 这唯一出口）。手输框保留作兜底：`file://` 打开、用 `python -m http.server`、Linux 缺 `zenity`、或用户点了取消时都不改已存值；按钮不可用时置灰并在 `title` 里写明原因，不再有「应用刚打开过这个目录，却要用户离开去资源管理器手抄路径」的重复劳动。
+### 优化
+- 图标清晰度改良（TASKLIST 第二项）：favicon、20px 工具条图标、48px 欢迎页图标统一改用多帧 ICO，小尺寸与高 DPI 下不再模糊，也不再有旧版单帧最近邻缩放造成的像素噪点。
+### 说明
+- **新增服务端接口（`serve.py`，只对 127.0.0.1 开放）**：`GET /api/session-token` 发一次性令牌，`POST /api/choose-dir` 弹对话框并回传选中路径（Windows `powershell -STA` + `System.Windows.Forms.FolderBrowserDialog`；macOS `osascript` 的 `choose folder`；Linux `zenity --file-selection --directory`）。四道闸门顺序固定：仅回环来源 → `Host` 必须是本机名且端口等于本服务 → `Origin` 必须是本页（`null` 拒绝）→ 自定义头 `X-MD-Chooser: 1`（逼出 CORS 预检，本服务不回应 `OPTIONS`）；令牌一次核销、1 小时过期。子进程一律参数数组 + `shell=False`，输出按 UTF-8 解码、失败兜 GBK；超时 `MD_DIR_CHOOSER_TIMEOUT`（默认 180s），同时只允许一个对话框（非阻塞锁 + `finally` 释放）。`serve.py` 末尾改为 `main()` + `if __name__ == '__main__'`，`import serve` 不再自动起服务（测试与复用纯函数才安全）。
+- 新增 `tests/choose_dir_selfcheck.js`（135 条断言 + `REVERSE=1`）与 `tests/choose_dir_probe.py`（80 条事实断言，真跑服务端纯函数与 `choose_directory()` 的桩 subprocess）；`tests/workspace_root_selfcheck.js` 由 95 条扩到 116 条；`tests/run_all.js` 现为正向 12 项、反向 9 项有效。
+- **版本与存档口径**：本次修复刻意**不升版本号**，仍是 v1.1.47；修复前那份未含「📁 选择目录」的构建已归档为 `backup/markdown-viewer-v1.1.47(bug).zip`（仅作历史保留，**请以新的 `backup/markdown-viewer-v1.1.47.zip` 为准**）。
+- 图标哈希闸门与素材自检全部跟着改到 `assets/` 口径：`EXPECTED_ICON_HASH`（新 ICO 的 SHA-256）、`compute_icon_hash.py`、`all_backup.py` / `packup.py` 的哈希校验、`packup.py` 的运行时素材扫描（DIRS 新增 `assets`，`EXCLUDED_ASSETS` 登记 `assets/hutao.jpg`，便携版仍只用 300 版水印、不入原图）。
+- 新增 `tests/workspace_root_selfcheck.js`（95 条断言 + `REVERSE=1` 反向通道），覆盖路径规范化 / 拼接 / 持久化 / `?root=` 参数 / 只问一次 / 文案随状态变 / 入口与回填 / 静态唯一实现；`tests/run_all.js` 现为正向 11 项、反向 8 项有效。
+
 ## [v1.1.46] - 2026-11-24
 ### 新增
 - **顶部工具栏按「文件 / 编辑 / 输出」三组重排**（`index.html` 的 `.toolbar-group` + `.toolbar-sep`）：主操作（打开文件、打开文件夹、导出）带 `.btn-key` 加粗，低频辅助（默认目录、撤销改动、整页编辑、文本上色、取消颜色）降为 `.btn-quiet`（`--muted` 文字 + 透明背景），右侧视图区（重载、深浅切换、设置、收起工具栏）统一成 `.btn-icon`。按钮 id 一个未改；`#text-color-picker` 仍是 `#btn-apply-text-color` 的后代（`e.target === textColorPicker` 判据不变）；`#btn-toggle-dark` 保持裸 emoji（`updateDarkModeButton()` 用 `textContent` 覆盖，套图标盒会被破坏）。

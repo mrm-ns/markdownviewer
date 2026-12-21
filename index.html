@@ -16,7 +16,7 @@
   
 
   <!-- 应用自身布局样式 -->
-  <link rel="stylesheet" href="css/style.css?v=1.1.46">
+  <link rel="stylesheet" href="css/style.css?v=1.1.47">
 
   
   
@@ -46,6 +46,8 @@
             <div class="tool-dropdown-menu" id="default-dir-menu" hidden>
               <button class="tool-dropdown-item" id="btn-open-default-dir">📂 打开默认目录</button>
               <button class="tool-dropdown-item" id="btn-set-default-dir">📌 设定默认目录</button>
+              <!-- v1.1.47：浏览器拿不到系统路径，这一项只能由用户自己录（或修改 / 清除） -->
+              <button class="tool-dropdown-item" id="btn-workspace-root-dir">🧭 工作区根路径…</button>
             </div>
           </div>
         </div>
@@ -383,7 +385,25 @@
         </details>
 
         <details class="settings-group" data-settings-section="links">
-          <summary class="settings-group-title"><span class="ui-ico" aria-hidden="true">🔗</span>链接</summary>
+          <summary class="settings-group-title"><span class="ui-ico" aria-hidden="true">🔗</span>路径与链接</summary>
+          <div class="form-row">
+            <label for="workspace-root-input">工作区根目录的系统绝对路径</label>
+            <div class="inline-row inline-row-wrap">
+              <input type="text" id="workspace-root-input" placeholder="例如 D:\notes 或 /home/me/notes" autocomplete="off" spellcheck="false">
+              <!-- v1.1.47：由本地服务器 serve.py 弹系统原生文件夹对话框取路径；
+                   没有服务器时本按钮置灰并带 title 说明，手输框仍是唯一兜底 -->
+              <button id="btn-workspace-root-pick" class="btn" title="用系统文件夹对话框选择（由本地服务器 serve.py 弹出）">📁 选择</button>
+              <button id="btn-workspace-root-save" class="btn">保存</button>
+              <button id="btn-workspace-root-clear" class="btn">清除</button>
+            </div>
+            <div class="pdf-preview-hint">
+              点「📁 选择」可以由本地服务器（<code>python serve.py</code>）弹出系统文件夹对话框直接取路径；
+              浏览器出于隐私不暴露所选文件夹的系统路径（File System Access API 只给目录名），
+              所以也可以手动填写或粘贴。设置后「📋 复制文件路径」会得到 <code>D:\notes\a.md</code>
+              这种系统绝对路径；未设置时仍复制工作区相对路径 <code>notes\a.md</code>，并在提示里说明。
+              它只保存在本机浏览器的 localStorage 里，随时可改 / 可清除。
+            </div>
+          </div>
           <div class="form-row">
             <label class="switch-label">
               <input type="checkbox" id="open-external-links-new-tab-toggle">
@@ -474,6 +494,6 @@
   </div>
 
 
-  <script src="app.js?v=1.1.46"></script>
+  <script src="app.js?v=1.1.47"></script>
 </body>
 </html>

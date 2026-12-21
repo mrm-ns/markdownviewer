@@ -2062,6 +2062,35 @@ body.sidebar-collapsed .sidebar-resizer {
   box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
 
+/* 「路径与链接」里的工作区根路径输入行（v1.1.47）：文本框 + 保存 / 清除按钮同排。
+   输入框本身沿用上面 .form-row input[type="text"] 的规则，这里只把 width:100% 交回给 flex，
+   否则它会把两个按钮挤到下一行。 */
+.inline-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.inline-row input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.inline-row .btn {
+  flex: 0 0 auto;
+}
+
+/* v1.1.47：控件变多的一行（工作区根路径 = 输入框 + 选择/保存/清除）允许换行，
+   并给输入框一个可读的最小基宽 —— 384px 的抽屉里 4 个控件挤成一行会把它压到几十 px。
+   只作用于显式标了 .inline-row-wrap 的那一组，其余 .inline-row 仍是单行。 */
+.inline-row-wrap {
+  flex-wrap: wrap;
+}
+
+.inline-row-wrap input[type="text"] {
+  flex: 1 1 220px;
+}
+
 /* 抽屉里的取色器（图片背景色等）：与色块输入同一档高度，不再用浏览器默认小方块 */
 .form-row input[type="color"] {
   width: 100%;

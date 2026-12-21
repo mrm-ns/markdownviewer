@@ -245,6 +245,10 @@
       if (result !== true) {
         folderInput.value = '';
         folderInput.click();
+      } else {
+        // v1.1.47：打开目录成功后再问一次「工作区根路径」（问过就不再问）。
+        // **不等待结果、也不因取消而中断** —— 目录已经打开了，这只是可选的补充信息（§6.14 口径）。
+        askWorkspaceRootOnce();
       }
     };
     document.getElementById('btn-open-folder').addEventListener('click', openFolderFlow);
@@ -281,7 +285,10 @@
         openDefaultDirBtn.addEventListener('click', function () {
           closeDefaultDirMenu();
           closeExportMenu();
-          openDefaultDirectoryManually();
+          // v1.1.47：打开默认目录后同样补问一次工作区根路径（未设置且没问过时才会真的弹，
+          // 取消不影响目录已经打开 —— TASKLIST 验收要求「取消录入不阻断打开目录」）。
+          const done = openDefaultDirectoryManually();
+          if (done && typeof done.then === 'function') done.then(function () { askWorkspaceRootOnce(); });
         });
       }
       const setDefaultDirBtn = document.getElementById('btn-set-default-dir');
@@ -289,7 +296,28 @@
         setDefaultDirBtn.addEventListener('click', function () {
           closeDefaultDirMenu();
           closeExportMenu();
-          setCurrentDirectoryAsDefault();
+          // v1.1.47：设定默认目录后补录 / 修改工作区根路径（已设置过就只更新，不打断）
+          const done = setCurrentDirectoryAsDefault();
+          if (done && typeof done.then === 'function') done.then(function () { askWorkspaceRootOnce(); });
+        });
+      }
+      // v1.1.47（BUG.md BUG-01）：「工作区根路径…」是「系统绝对路径」的**主动**入口 ——
+      // 上面两处是「打开 / 设定目录时顺带问」，这里是用户随时补录、修改、清除的入口。
+      // 与设置抽屉里的同名输入框共用 saveWorkspaceRoot()，两边不会出现两个口径。
+      const workspaceRootDirBtn = document.getElementById('btn-workspace-root-dir');
+      if (workspaceRootDirBtn) {
+        workspaceRootDirBtn.addEventListener('click', function () {
+          closeDefaultDirMenu();
+          closeExportMenu();
+          showWorkspaceRootDialog({}, function (value) {
+            const saved = saveWorkspaceRoot(value);
+            markWorkspaceRootAsked();
+            const input = document.getElementById('workspace-root-input');
+            if (input) input.value = saved;
+            toast(saved
+              ? '已保存工作区根路径：复制文件路径将得到系统绝对路径'
+              : '已清除工作区根路径：复制文件路径仍是工作区相对路径');
+          });
         });
       }
       // 点页面其他位置关闭默认目录下拉
@@ -338,6 +366,55 @@
       });
     }
 
+    // 工作区根路径（v1.1.47，BUG.md BUG-01）：设置抽屉里唯一的手动修改入口。
+    // 「保存」走 normalizeWorkspaceRoot（唯一校验入口），非法 / 空值一律按「清除」处理；
+    // 「清除」把值置空后继续复制相对路径 —— 用户必须能反悔（这值会误导复制结果，见 TASKLIST 风险项）。
+    const workspaceRootInput = document.getElementById('workspace-root-input');
+    const workspaceRootSaveBtn = document.getElementById('btn-workspace-root-save');
+    const workspaceRootClearBtn = document.getElementById('btn-workspace-root-clear');
+    const workspaceRootPickBtn = document.getElementById('btn-workspace-root-pick');
+    // 「📁 选择」只在有本地服务器时可用（file:// 下置灰 + title 说明原因）：
+    // 弹框由 serve.py 用系统原生对话框完成，浏览器自己拿不到目录的系统路径（§6.27）。
+    markWorkspacePickButton(workspaceRootPickBtn, '\uD83D\uDCC1 \u9009\u62E9');
+    if (workspaceRootPickBtn) {
+      workspaceRootPickBtn.addEventListener('click', function () {
+        runWorkspaceRootPick(workspaceRootPickBtn, function (path) {
+          const saved = saveWorkspaceRoot(path);
+          markWorkspaceRootAsked();
+          if (workspaceRootInput) workspaceRootInput.value = saved;
+          toast(saved
+            ? '\u5DF2\u4FDD\u5B58\u5DE5\u4F5C\u533A\u6839\u8DEF\u5F84\uFF1A\u590D\u5236\u6587\u4EF6\u8DEF\u5F84\u5C06\u5F97\u5230\u7CFB\u7EDF\u7EDD\u5BF9\u8DEF\u5F84'
+            : '\u6CA1\u80FD\u4FDD\u5B58\u5DE5\u4F5C\u533A\u6839\u8DEF\u5F84\uFF1A\u590D\u5236\u6587\u4EF6\u8DEF\u5F84\u4ECD\u662F\u5DE5\u4F5C\u533A\u76F8\u5BF9\u8DEF\u5F84');
+        });
+      });
+    }
+    if (workspaceRootSaveBtn) {
+      workspaceRootSaveBtn.addEventListener('click', function () {
+        const saved = saveWorkspaceRoot(workspaceRootInput ? workspaceRootInput.value : '');
+        if (workspaceRootInput) workspaceRootInput.value = saved;
+        if (saved) {
+          toast('已保存工作区根路径：复制文件路径将得到系统绝对路径');
+        } else {
+          toast('已清除工作区根路径：复制文件路径仍是工作区相对路径');
+        }
+      });
+    }
+    if (workspaceRootClearBtn) {
+      workspaceRootClearBtn.addEventListener('click', function () {
+        saveWorkspaceRoot('');
+        if (workspaceRootInput) workspaceRootInput.value = '';
+        toast('已清除工作区根路径：复制文件路径仍是工作区相对路径');
+      });
+    }
+    if (workspaceRootInput) {
+      // 回车 = 保存（与弹层口径一致）；输入时不做实时落盘，避免半截路径被写进 localStorage
+      workspaceRootInput.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (workspaceRootSaveBtn) workspaceRootSaveBtn.click();
+      });
+    }
+
     fileInput.addEventListener('change', function () {
       if (fileInput.files.length) appendFiles(fileInput.files);
     });
@@ -350,6 +427,8 @@
           state.pendingCompatibleNote = false;
           toast('该目录受浏览器安全限制，已用兼容模式打开：只能浏览，编辑保存在浏览器缓存');
         }
+        // v1.1.47：兼容模式（webkitdirectory 快照）也走同一个「问一次根路径」入口
+        askWorkspaceRootOnce();
       }
     });
 
@@ -1068,7 +1147,13 @@
           var item = state.files.find(function (f) { return f.path === target.path; });
           if (!item) return null;
           return buildFileMenuHtml({
-            canCopyPath: !!item.path,   // 复制的是工作区相对路径；拿不到就不渲染该项，而不是渲染后点不动
+            canCopyPath: !!item.path,   // 拿不到 path 就不渲染该项，而不是渲染后点不动
+            // v1.1.47：文案随「有没有工作区根路径」变（§6.10：文案是独立字符串参数，
+            // 不复用 canCopyPath 这个可用性布尔）。未设置时明确写成「复制相对路径」，
+            // 免得用户以为拿到的是绝对路径。
+            copyPathLabel: state.workspaceRoot
+              ? '📋 复制文件路径（系统绝对路径）'
+              : '📋 复制文件路径（未设根路径，复制相对路径）',
             canRename: true,
             // 删除（v1.1.42）：删除 = 移到 .trash/ 回收站，必须真的能写盘，所以与新建/移动同一条判据。
             // 快照模式下入口**置灰**并写明原因（§6.4 / §6.11：宁可显示置灰项，也不要让功能消失）。
@@ -1195,9 +1280,15 @@
           if (!item) return;
 
           if (id === 'ctx-copy-path') {
-            // 复制**工作区相对路径**：File System Access API 拿不到磁盘绝对路径，
-            // 所以菜单文案也不能写「绝对路径」，否则等于承诺一件做不到的事。
-            copyTextToClipboard(item.path);
+            // v1.1.47（BUG.md BUG-01）：设过「工作区根路径」就复制**系统绝对路径**
+            // （`D:\notes\a.md`），没设就继续复制工作区相对路径，并在 toast 里讲清原因 ——
+            // 绝不承诺一件浏览器做不到的事（File System Access API 不暴露绝对路径）。
+            const absolute = workspaceAbsolutePath(state.workspaceRoot, item.path);
+            if (state.workspaceRoot) {
+              copyTextToClipboard(absolute, '已复制系统绝对路径');
+            } else {
+              copyTextToClipboard(absolute, '已复制工作区相对路径（未设置工作区根路径，无法拼出系统绝对路径）');
+            }
           } else if (id === 'ctx-rename') {
             // 重命名走页面内弹层：输入即校验、能力边界（快照模式只改列表名）在弹层里就讲清，
             // 真改磁盘的逻辑在 renameFile（src/24-core-files.js）。
@@ -2353,7 +2444,7 @@
   }
 
   function init() {
-    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.46)');
+    console.log('[Markdown Viewer] 离线渲染器已启用 (v1.1.47)');
     registerCustomLanguages();
     initMarkdown();
     loadSettings();
@@ -2362,6 +2453,14 @@
     // 原先只在 openDrawer() 里调用 renderSettingsEditor()，导致首次打开页面的
     // 那一刻控件显示的是 HTML 里的默认值而不是用户存过的值（打开抽屉时才纠正）。
     // 这里在绑定事件前先同步一次，保证控件与真实设置一致。
+    renderSettingsEditor();
+    // 工作区根路径（v1.1.47，BUG.md BUG-01）：必须在 bindEvents / renderTree 之前读进来，
+    // 否则第一帧的右键菜单文案还是「未设根路径」，用户会看到一次错误承诺。
+    // 先读 ?root=（显式意图，优先级高），没有再用 localStorage 里存过的值；
+    // 读进来之后重跑一次回填，否则抽屉里的输入框显示的是 HTML 里的空值。
+    const startupRoot = readStartupRootRequest();
+    if (startupRoot) saveWorkspaceRoot(startupRoot);
+    else loadWorkspaceRoot();
     renderSettingsEditor();
     restoreSettingsSections();   // v1.1.29：恢复设置分组的展开 / 收起态（HTML 里默认全部收起，不写 open）
     loadUserThemes();

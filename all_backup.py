@@ -78,6 +78,9 @@ SKIP_ROOT_FILES = {'markdown-viewer-portable.zip', 'BUG.md'}
 # 目录级跳过：__pycache__ 是 CPython 的字节码缓存，机器生成、随 Python 版本变化，
 # 任何层级出现都不属于源码快照（运行 .py 脚本或导入本地模块时会自动重建）。
 SKIP_DIR_NAMES = {'__pycache__'}
+# 目录元数据文件（Windows 的 desktop.ini / Thumbs.db、macOS 的 .DS_Store）同理：
+# 是系统在目录里留下的 UI 状态，不是源码，任何层级出现都跳过。
+SKIP_FILE_NAMES = {'desktop.ini', 'thumbs.db', '.ds_store'}
 files_to_pack = []
 
 for root, dirs, files in os.walk(BASE):
@@ -98,6 +101,9 @@ for root, dirs, files in os.walk(BASE):
             continue
         # 同上，对 __pycache__ 再做一次路径级兜底（防止 dirs 剪枝被跳过时漏网）
         if os.sep + '__pycache__' + os.sep in os.sep + rel_path:
+            continue
+        if fname.lower() in SKIP_FILE_NAMES:
+            print(f'skipped: {rel_path}（目录元数据文件，不入备份）')
             continue
         # 根目录下的构建产物：跳过
         if fname in SKIP_ROOT_FILES and root == BASE:

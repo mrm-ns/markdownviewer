@@ -63,6 +63,13 @@
       codeWrap: true
     },
     imageMap: {},       // path -> objectURL，用于相对路径图片
+    // 工作区根目录的**系统绝对路径**（v1.1.47）：浏览器拿不到（File System Access API
+    // 不暴露所选目录的系统路径），只能由用户在「打开文件夹 / 设定默认目录」时手动提供一次，
+    // 之后「复制文件路径」用它拼出 `D:\notes\a.md` 这种绝对路径。
+    // 空串 = 未设置 → 继续复制工作区相对路径，并在 toast 里说明原因。
+    // 它**不属于阅读设置**（不在 state.settings 里）：读写走独立的 localStorage key
+    // （见 24-core-files.js 的 loadWorkspaceRoot / saveWorkspaceRoot）。
+    workspaceRoot: '',
     dirHandle: null,    // File System Access API 的当前目录句柄
     dirReadOnly: false, // 当前目录是否为只读模式（Apache/HTTP 快照模式时为 true）
     snapshotData: null, // 默认目录浏览器缓存快照（File System Access API 不可用时 fallback）

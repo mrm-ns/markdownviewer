@@ -1570,6 +1570,174 @@
     await openFile(item);
   }
 
+  // ---------- 工作区根路径（v1.1.47） ----------
+  // 存在 localStorage 而不是 state.settings：它是「这个工作区在哪」的事实，不是阅读偏好，
+  // 且必须启动时**同步**可用（菜单文案在第一次右键时就要对）。
+  // 校验 / 规范化只在 normalizeWorkspaceRoot() 一处（10-core-util.js），这里只管读写。
+  function loadWorkspaceRoot() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(WORKSPACE_ROOT_KEY);
+    } catch (e) {
+      raw = null;
+    }
+    state.workspaceRoot = normalizeWorkspaceRoot(raw);
+    return state.workspaceRoot;
+  }
+
+  function saveWorkspaceRoot(raw) {
+    const value = normalizeWorkspaceRoot(raw);
+    state.workspaceRoot = value;
+    try {
+      if (value) localStorage.setItem(WORKSPACE_ROOT_KEY, value);
+      else localStorage.removeItem(WORKSPACE_ROOT_KEY);
+    } catch (e) {
+      // ignore（隐私模式 / 配额满：本次仍生效，只是刷新后丢）
+    }
+    return value;
+  }
+
+  // 从 ?root=<系统绝对路径> 读出启动时带入的根路径（用于做快捷方式）。
+  // 与 ?open= 同口径：参数可能被百分号编码，解码失败就按原样用。
+  function readStartupRootRequest() {
+    const m = /[?&]root=([^&]*)/.exec(location.search || '');
+    if (!m) return '';
+    let value = m[1];
+    try { value = decodeURIComponent(value); } catch (err) { /* 保留原样 */ }
+    return normalizeWorkspaceRoot(value);
+  }
+
+  // ---------- 系统原生文件夹选择器（v1.1.47，BUG.md BUG-02） ----------
+  // 为什么要服务器帮忙：浏览器没有「取得所选目录系统路径」的 API（句柄只有 name，
+  // webkitRelativePath 也只有相对路径），所以只能请**浏览器之外**的进程在自己的桌面
+  // 会话里弹一次系统原生文件夹对话框 —— 落点就是本项目自带的 serve.py
+  // （`POST /api/choose-dir`，三条限制见 serve.py 顶部注释）。
+  // 前端这一侧只做三件事：取一次性 token → POST 请求 → 把结果交回 saveWorkspaceRoot()。
+  // **任何失败都只提示、不抛错**：没有服务器（file://）、缺 zenity、超时、用户取消
+  // 一律退回「手动填写」，绝不能因为弹窗失败就阻断打开目录流程（§6.27 同款口径）。
+  const WORKSPACE_PICK_HEADER = 'X-MD-Chooser';
+  // 客户端超时要比服务端的 MD_DIR_CHOOSER_TIMEOUT（默认 180s）长一档：
+  // 先让服务器自己收摊（它负责杀掉对话框进程），客户端只兜「服务器整个不见了」。
+  const WORKSPACE_PICK_CLIENT_TIMEOUT = 200000;
+
+  // 有没有「能弹系统对话框的本地服务器」：file:// 直接打开时必然没有。
+  // 不要用 location.hostname 判断 —— 用户可能换端口或用反向代理，协议才是可靠判据。
+  function workspacePickerAvailable() {
+    return location.protocol !== 'file:';
+  }
+
+  // 失败原因 → 一句人话（**唯一**措辞出口，别在调用点各写一份）。
+  // 返回 { message, retryable }：retryable=false = 这条路在你机器上走不通，请手填。
+  function describeWorkspacePickFailure(reason) {
+    const why = String(reason || 'failed');
+    if (why === 'file-protocol') {
+      return { message: '以 file:// 直接打开时没有本地服务器，无法弹出系统目录对话框；请手动填写路径', retryable: false };
+    }
+    if (why === 'no-server' || why === 'offline') {
+      return { message: '没连上本地服务器（serve.py），无法弹出系统目录对话框；请用 python serve.py 打开本页，或手动填写路径', retryable: false };
+    }
+    if (why === 'forbidden') {
+      return { message: '本地服务器拒绝了这次请求（该接口只对本机页面开放）；请手动填写路径', retryable: false };
+    }
+    if (why === 'no-zenity') {
+      return { message: 'Linux 上缺少 zenity（系统对话框工具），无法弹出选择框；请手动填写路径', retryable: false };
+    }
+    if (why === 'unsupported-platform') {
+      return { message: '当前操作系统没有可用的系统目录对话框；请手动填写路径', retryable: false };
+    }
+    if (why === 'timeout') {
+      return { message: '系统目录对话框长时间没有操作，已放弃等待；可重试，或直接手动填写路径', retryable: true };
+    }
+    if (why === 'busy') {
+      return { message: '已经有一个目录对话框开着，请先在那边选完再点', retryable: true };
+    }
+    if (why === 'bad-token') {
+      return { message: '会话令牌失效（可能刷新过页面），请重试一次', retryable: true };
+    }
+    if (why === 'cancelled') {
+      // 用户主动取消：**什么都不改**（不写值也不清值），由调用方静默处理、不弹提示
+      return { message: '', retryable: true };
+    }
+    return { message: '没能弹出系统目录对话框（' + why + '）；请手动填写路径', retryable: true };
+  }
+
+  // 带超时的 fetch：服务器整个挂掉时 fetch 会一直挂着，界面看起来就是「点了没反应」。
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || WORKSPACE_PICK_CLIENT_TIMEOUT;
+    if (typeof AbortController !== 'function') return fetch(url, options);
+    const controller = new AbortController();
+    const timer = setTimeout(function () { controller.abort(); }, ms);
+    const opts = Object.assign({}, options || {}, { signal: controller.signal });
+    return fetch(url, opts).then(function (resp) {
+      clearTimeout(timer);
+      return resp;
+    }, function (err) {
+      clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  // 请求头只在一处拼：这个自定义头会让跨站请求先触发 CORS 预检，
+  // 而 serve.py 不回应预检 —— 等于在浏览器层面就断掉了「任意网页弹本机对话框」。
+  function getWorkspacePickHeaders() {
+    const headers = {};
+    headers[WORKSPACE_PICK_HEADER] = '1';
+    return headers;
+  }
+
+  // 取一次性 token（用掉即废，所以每次点按钮都重新取）。
+  function readWorkspacePickToken() {
+    return fetchWithTimeout('/api/session-token', {
+      method: 'GET',
+      headers: getWorkspacePickHeaders(),
+      credentials: 'same-origin',
+      cache: 'no-store'
+    }, WORKSPACE_PICK_CLIENT_TIMEOUT).then(function (resp) {
+      if (!resp.ok) throw new Error(resp.status === 403 ? 'forbidden' : 'no-server');
+      return resp.json();
+    }).then(function (data) {
+      return data && data.token ? String(data.token) : null;
+    });
+  }
+
+  // 请求服务器弹一次系统原生文件夹对话框。
+  // 返回 Promise<{ ok, path, reason, message, retryable }>；**永不 reject**（调用方只需 then）。
+  // opts.initial 只是「希望对话框从哪起步」的建议值：前端并不知道系统路径，
+  // 只能把已有的根路径带上；服务端拿不到就退回「上次选择」。
+  function requestWorkspaceRootPick(opts) {
+    const o = opts || {};
+    const failWith = function (reason) {
+      const fail = describeWorkspacePickFailure(reason);
+      return { ok: false, path: '', reason: reason, message: fail.message, retryable: fail.retryable };
+    };
+    if (!workspacePickerAvailable()) return Promise.resolve(failWith('file-protocol'));
+    const initial = normalizeWorkspaceRoot(o.initial == null ? state.workspaceRoot : o.initial);
+    return readWorkspacePickToken().then(function (token) {
+      if (!token) return failWith('bad-token');
+      return fetchWithTimeout('/api/choose-dir', {
+        method: 'POST',
+        headers: Object.assign(getWorkspacePickHeaders(), {
+          'Content-Type': 'application/json; charset=utf-8'
+        }),
+        credentials: 'same-origin',
+        cache: 'no-store',
+        body: JSON.stringify({ token: token, initial: initial })
+      }, WORKSPACE_PICK_CLIENT_TIMEOUT).then(function (resp) {
+        if (resp.status === 403) return failWith('forbidden');
+        if (!resp.ok) return failWith('failed');
+        return resp.json();
+      }).then(function (data) {
+        if (!data || data.ok !== true) return failWith((data && data.reason) || 'failed');
+        const path = normalizeWorkspaceRoot(data.path);
+        if (!path) return failWith('failed');
+        return { ok: true, path: path, reason: 'picked', message: '', retryable: false };
+      });
+    }, function (err) {
+      // 网络层失败（服务器没起 / 被中断）：按「没有服务器」处理，静默退回手输
+      return failWith(err && err.name === 'AbortError' ? 'timeout' : 'no-server');
+    });
+  }
+
   // ---------- 侧栏宽度（拖拽条） ----------
   function clampSidebarWidth(width) {
     const n = Number(width);

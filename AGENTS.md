@@ -25,7 +25,7 @@ markdownviewer/
 │   └── hutao.jpg          水印原图 + **图标重生成源**（1022×1022）；便携版不入包（见 §8）
 ├── src/                ★ 核心逻辑源片段（14 个，改这里！见 §6.8）
 ├── js/app.js           ⚠ 由 src/ 拼接生成，不要手改
-├── js/*.js             各语言高亮规则（bash/dockerfile/python/json/xml/yaml/sql/nginx/apache/ini/conf/keepalived/text/promql…）+ file-icons.js（内联 SVG 文件图标）
+├── js/*.js             ★ 各语言高亮规则 + file-icons.js（内联 SVG 文件图标）；新增见 §4
 ├── tools/              split_app.js（拼接/校验）、scope_check.js（作用域安全网）、units.json（拆分基线）、gen_icon.py（多尺寸 ico 生成/校验）
 ├── themes/             主题 JSON（可导入/导出）
 ├── backup/             all_backup.py 的产物
@@ -223,23 +223,20 @@ PDF 主题 = **配色** + **版式**，两者**并列但分开存储**（不要�
 
 ### 6.5 插入点绝不能落进围栏代码块内部
 
-**判据与规则已并入 §6.20 的 `resolveInsertAnchor()`**（那里是唯一的锚点决策点），这里只留两条不能丢的理由：
-
-- 围栏内部插入的文本会**变成代码的一部分**；插入**围栏代码块**更严重：新围栏的开启行被当成外层块**内容**，外层结束围栏转而开启新块并吞到文末（即「代码块被截断」）。
-- 判定必须**从文件头顺序扫描配对**（开围栏 → 其后第一个「裸围栏」为结束围栏，与渲染器一致）：
-  反向找「最近的围栏行」会把**结束围栏之后的正文**误判成在块内。
+**判据与规则已并入 §6.20 的 `resolveInsertAnchor()`**（那里是唯一的锚点决策点），这里只留一条不能丢的理由：
+围栏内部插入的文本会**变成代码的一部分**；插入**围栏代码块**更严重：新围栏的开启行被当成外层块**内容**，外层结束围栏转而开启新块并吞到文末（即「代码块被截断」）。
 
 ### 6.6 图片放大必须走页面内弹层
 
 单击正文图片 → `openImageLightbox(src)` 弹出 `#image-lightbox` 全屏遮罩（关闭三条路径：点遮罩空白处 / `Esc` / 点 `✕`）。
-**不要改回 `window.open`**：浏览器只禁止**顶层导航**到 `file://`，不禁止页面内 `<img>` 加载本地图片 —— 所以 `index.html` 直接打开时 `window.open(本地图片)` 被拒，页面内 `<img>` 反而正常。
+**不要改回 `window.open`**：浏览器只禁止**顶层导航**到 `file://`，不禁止页面内 `<img>` 加载本地图片 —— `index.html` 直接打开时 `window.open(本地图片)` 会被拒。
 
 - **幂等**：`closeImageLightbox` 开头判 `box.hidden` 直接返回（`Esc`/点遮罩/点 `✕` 会重复触发，`✕` 的 click 会冒泡到遮罩）。
 - 关闭时**必须 `removeAttribute('src')`**（否则大图挂在 DOM 上），并移除 `body` 的 `lightbox-open`（该类锁背景滚动）。
 - 点遮罩关闭判 `event.target === lightbox`（点图片不关）；`Esc` 里**PDF 弹层优先并 `return`**，一次只关最上面那层。
 - **被 `<a>` 包裹的图片仍优先跟随链接**（`img.closest('a')` 提前 return），与 GFM/GitHub 一致。
 
-**缩放（v1.1.27）**：状态与位移全在 `src/50-ui-theme.js` 的 IMAGE_LIGHTBOX 段（`imageLightboxZoom/PanX/PanY`、`imageLightboxFitScale`、`setImageLightboxZoom`、`zoomImageLightboxBy`、`resetImageLightboxZoom`、`showImageLightboxActualSize`、`begin/move/endImageLightboxDrag`），`bindContentJumpEvents` 只转接事件（wheel、mousedown、document 级 mousemove/mouseup、工具条按钮、键盘 `+ - 0 1`）。四条不能改的：①`zoom` 是**相对「适应窗口」的倍率**，标签显示的是**相对原图**比例（`fitScale × zoom`），1:1 = `zoom = 1/fitScale`，两个口径别混；②`imageLightboxFitScale` 必须从 rect 宽**除掉当前 zoom**（rect 已含 transform）；③锚点缩放反算 `pan = c − (c − pan) × ratio`，`zoom ≤ 1` 一律强制居中，否则图往中心跑；④拖动只在 `zoom > 1` 时开始、`mousemove/mouseup` 挂 **document**（鼠标会移出图片与视口）、拖动中加 `.is-dragging` 关掉 `transition`（否则跟手有拖影）。`refreshImageLightboxZoomLabel()` 是 transform 与百分比标签的**唯一刷新点**。
+**缩放（v1.1.27）**：状态与位移全在 `src/50-ui-theme.js` 的 IMAGE_LIGHTBOX 段，`bindContentJumpEvents` 只转接事件。四条不能改：①`zoom` 是相对「适应窗口」的倍率，标签显示的是**相对原图**比例（`fitScale × zoom`），1:1 = `zoom = 1/fitScale`，两个口径别混；②`imageLightboxFitScale` 要从 rect 宽**除掉当前 zoom**（rect 已含 transform）；③锚点缩放反算 `pan = c − (c − pan) × ratio`，`zoom ≤ 1` 强制居中；④拖动只在 `zoom > 1` 时开始、`mousemove/mouseup` 挂 **document**、拖动中加 `.is-dragging` 关掉 transition。`refreshImageLightboxZoomLabel()` 是 transform 与百分比标签的**唯一刷新点**。
 
 ### 6.7 删除：连带吃「列表项之间的空行」，绝不吃「段落之间的空行」
 
@@ -293,7 +290,7 @@ node tools/split_app.js --checkall   # 与基线逐行比对（最强证据；�
 node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 ```
 
-**不要改成「每模块一个独立 IIFE」**：顶层函数的**裸调用点有 838 处**（`toast` 110、`escapeHtml` 55…），改成 `MD.xxx(...)` 回归风险远超收益。拼接产物仍是单文件、双击 `index.html` 照常可用 —— **拼接只是开发期整理手段，不是运行时构建**。
+**不要改成「每模块一个独立 IIFE」**：顶层函数的**裸调用点有 838 处**（`toast` 110、`escapeHtml` 55…），改成 `MD.xxx(...)` 回归风险远超收益；拼接产物仍是单文件、双击 `index.html` 照常可用（拼接只是开发期整理手段，不是运行时构建）。
 
 片段书写约定：片段内容就是原 `js/app.js` 的「2 空格缩进」正文，**不加任何包装**；只有 `00-header.js` 写开场
 `(function () { 'use strict';`、最后一个片段写收尾 `})();`；片段间只靠拼接顺序保证定义先于使用。
@@ -342,8 +339,7 @@ node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 曾把删除判据（`canDeleteBlock`，对代码文件恒 `false`）误传给它 → `blockHtml` 全空，而代码文件本就无插入/缩进/删除 → `hasAny=false` → `showContentCtxMenu` 直接 `return`，**整个菜单都不弹**（表现为弹出浏览器原生右键菜单）。
 
 正确写法：`hasBlockTarget: hasBlockItems`（有块目标）+ `canDelete: canDeleteBlock`（独立判据）。
-**教训：给菜单生成器加新区块时新增独立参数，不要复用语义不同的既有参数** ——
-复用会造成「A 功能被关掉，B 功能跟着一起消失」这种极难反推的 bug。
+**教训：新增区块一律加独立参数，复用语义不同的既有参数会让「A 关掉，B 也跟着消失」，极难反推。**
 
 | 右键场景 | 复制 | 更改类型 | 编辑 | 缩进 | 插入 | 删除 |
 |---|---|---|---|---|---|---|
@@ -355,11 +351,7 @@ node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 
 ### 6.11 默认目录：句柄不可用时**必须**回退到缓存快照
 
-`openDefaultDirectoryManually` 曾经只要句柄权限不是 `granted` 就 `toast` + `return`，**完全不去尝试缓存快照**。
-
-这在 `file://` 下是**必然**发生的：目录句柄的权限**不跨会话持久化**（每次打开页面权限都是 `prompt`），
-无用户手势时 `requestPermission` 常被拒 → 每次都走到 `return`，而快照里明明存着上次的目录内容。
-用户看到的就是「功能坏了」。
+`openDefaultDirectoryManually` 曾经只要句柄权限不是 `granted` 就 `toast` + `return`，**完全不去尝试缓存快照** —— 这在 `file://` 下是**必然**发生的：目录句柄权限**不跨会话持久化**，无用户手势时 `requestPermission` 常被拒 → 每次都走到 `return`，而快照里明明存着上次的目录内容，用户看到的就是「功能坏了」。
 
 **规则：句柄是「可写回磁盘」的增强路径，快照是兜底路径 —— 两者是降级关系，不是二选一。**
 句柄不可用时**必须**继续尝试快照（只读，但能正常浏览，远好于什么都不打开），
@@ -371,21 +363,22 @@ node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 
 ### 6.12 `--checkall` 的差异放行：逐行白名单 + 函数区间
 
-`--checkall` 用逐行白名单（`KNOWN_FIXED`）放行有意修改；**整段重写**函数时差异会膨胀到几十行，逐行登记既啰嗦又失去审计意义 → 用 `REWRITTEN_FUNCS` 按**函数区间**放行，并单独打印 `ℹ 整函数重写：N 行（函数名）`。
+`--checkall` 用逐行白名单（`KNOWN_FIXED`）放行有意修改；**整段重写**函数时用 `REWRITTEN_FUNCS` 按**函数区间**放行，并打印 `ℹ 整函数重写：N 行（函数名）`（逐行登记会膨胀到几十行、失去审计意义）。
 
 **实现要点**：判定差异行是否落在区间内，必须用该行在**原始基线里**的下标（`srcIdx`），**不能**在拼接产物里按内容反查（`} else {`、空行这类重复内容出现多次，会定位到错误的函数）。
 
 ### 6.13 嵌套辅助函数必须提到 IIFE 顶层
 
-`Uncaught ReferenceError: closeExportMenu is not defined`：拆分 `bindEvents` 后该函数被留在 `bindContentMenuEvents` **内部**，而 `bindFileOpenEvents` 也调用它 —— 拆分前同一函数里**天然可见**，拆分后**作用域隔离**。这类错误特别危险：① 语法合法（`node --check` 查不出）；②「有声明」为真但「对调用方可见」为假；③ 只在点到那个按钮才暴露。
+拆 `bindEvents` 后，留在某个 `bindXxxEvents` **内部**的辅助函数对其它功能域**不可见**
+（`Uncaught ReferenceError: closeExportMenu is not defined`）。这类错误特别危险：① 语法合法（`node --check` 查不出）；
+②「有声明」为真但「对调用方可见」为假；③ 只在点到那个按钮才暴露。
 
 **规则：被多个功能域调用的辅助函数必须提到 IIFE 顶层（缩进 2）**；
 若它依赖某个子函数里的局部变量（如缓存的 DOM 引用），改成在函数内部 `document.getElementById` 现查。
 
 防复发：`tools/scope_check.js`（已集成进 `--checkall`，在 `node --check` 之后跑）会报
 `✗ closeExportMenu (L6548) 嵌套在 bindContentMenuEvents 内，却被 [bindFileOpenEvents] 调用`。
-它用「同名定义计数 > 1 则跳过」排除合法情形（4 个 `finish`、2 个 `autoResize` 是各自子函数的局部辅助函数），
-并排除方法调用（`writable.close()` 不是本文件的函数 —— 这里踩过一次误报）。
+它用「同名定义计数 > 1 则跳过」排除合法情形（各子函数内的局部辅助函数），并排除方法调用（`writable.close()`）。
 **检查器必须反向验证**：故意把函数埋回去，确认它能报错（退出码 1）—— 不会失败的检查等于没有检查。
 
 ### 6.14 重载当前目录：三种模式能力不同
@@ -404,9 +397,7 @@ node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 **关键约束**：快照模式下**不能**假装重载成功（如悄悄从缓存恢复旧内容）—— 那会让用户以为看到了磁盘最新状态。
 浏览器安全模型就是不允许脚本重读用户曾选过的目录。**如实告知 > 静默给出过期数据。**
 
-保留阅读现场：文档仍在则 `openFile(item, true)`（`keepScroll=true`）并恢复两级滚动（`.content` 的 `scrollTop` + `window.scrollTo`）；已被删除/改名则回欢迎页并**点名是哪个文件**。异步期间加 `.spinning` + `disabled` 防连点，在 `.then` 里恢复（不用 `.finally`），尊重 `prefers-reduced-motion`。
-**测试注意**：用桩 DOM 测按钮绑定时**不要用通用循环覆盖 `addEventListener`**（踩过：覆盖成空函数后绑定没被记录，
-看起来像「按钮没绑定」，实际是测试桩的 bug）—— 事件桩要真的把回调存进数组。
+保留阅读现场：文档仍在则 `openFile(item, true)`（`keepScroll=true`）并恢复两级滚动（`.content` 的 `scrollTop` + `window.scrollTo`）；已被删除/改名则回欢迎页并**点名是哪个文件**。
 
 ### 6.15 图片背景：用 CSS 变量驱动，别写进图片标签
 
@@ -416,7 +407,7 @@ node tools/split_app.js --list       # 列出 js/app.js 全部顶层单元
 **只走 CSS 变量这一处**：写内联 `<img style>` 要重渲染整篇文档才生效，且导出 / `restoreHtmlImages` 等多条管线
 都要各补一遍；外层包 `<div>` 会破坏 Markdown 渲染结构（图片在段落/列表/表格里的位置都会变）。
 
-1. **背景紧贴图片边缘、不加内边距**：`padding` 恒为 `0`、`border-radius` 为 `0`（曾留 6px，用户反馈「像相框把图片包起来」）。
+1. **背景紧贴图片边缘、不加内边距**：`padding` 恒为 `0`、`border-radius` 为 `0`。
 2. 变量必须带兜底 `var(--md-image-bg, transparent)`：JS 没跑时外观与改动前完全一致。
 3. 关闭时把变量设为 `transparent`，不要删 class —— 状态只有一处，没有「class 忘了摘」的中间态。
 4. **向后兼容**用 `parsed.imageBackground !== false`，不要 `Boolean(...)`（否则老用户升级后变默认关闭）。
@@ -505,8 +496,6 @@ body { margin: 0; padding: <bodyPadTopMm>mm <marginH>mm 0; position: relative; b
 
 **为什么保留旧的搜索逻辑**：`locateBySelectionOffset` 只在选区完整落在单个 `[data-source-line]` 块内才可靠；横跨多块或特殊结构（表格单元格、嵌套列表）时映射不成立，回落内容搜索。**调用顺序不能反** —— 先位置、后内容。
 
-验证：纯逻辑，从 `src/30-core-fence.js` 抠出相关函数 + 最小 DOM 桩（`{nodeType, nodeValue, childNodes, getAttribute}`）跑映射断言，不必开浏览器。
-
 ### 6.18 高亮规则的 `\s` 会跨行吞掉下一行；DOM 重建必须就地恢复滚动
 
 **两个都踩过，写规则 / 改渲染时先看这里。**
@@ -527,10 +516,11 @@ server ntp1.aliyun.com iburst
 `^` / `$` 在多行模式下是行锚，可放心用；出问题的从来是 `\s`。
 
 **(b) 凡是「重建 DOM」的地方，必须在同一处就地保存 / 恢复滚动。**
-`renderMarkdown()` 用 `container.innerHTML = …` 整体重建正文，滚动容器 `.content` 的 `scrollTop`
-随之**归零**。`applySourceChange()` 是所有编辑 / 删除 / 缩进的统一出口，现已在其内部
-跨渲染**同步**保存并恢复（`captureContentScroll()` / `restoreContentScroll()`）。
-不要退回「调用方事后 `setTimeout` 拉回来」（先跳走、下一帧再拉回，闪屏可见）；「内容未变」的取消路径若直接调 `renderMarkdown()`（绕过 `applySourceChange()`）同样会闪。调用方原有的 `setTimeout + scrollToSourceLine` **要保留**：它负责把新插入/刚缩进的块滚进视野，与「保持原位」是两件事。
+`renderMarkdown()` 用 `container.innerHTML = …` 整体重建正文，滚动容器 `.content` 的 `scrollTop` 随之**归零**。
+`applySourceChange()` 是所有编辑 / 删除 / 缩进的统一出口，已在内部**同步**保存并恢复
+（`captureContentScroll()` / `restoreContentScroll()`）；**不要**退回「调用方事后 `setTimeout` 拉回来」（闪屏可见），
+「内容未变」的取消路径绕过 `applySourceChange()` 直接调 `renderMarkdown()` 同样会闪。
+调用方原有的 `setTimeout + scrollToSourceLine` **要保留**：它负责把新块滚进视野，与「保持原位」是两件事。
 
 ### 6.19 导出：图片必须按「页面当前渲染尺寸」固化，不能只靠 `max-width: 100%`
 
@@ -549,9 +539,6 @@ server ntp1.aliyun.com iburst
    否则会把 `width: 0px` 写进去、图片直接消失。
 4. **顺手 `removeAttribute('width'/'height')`**：属性会和内联 style 打架，且页面若靠属性定尺寸，
    用渲染宽度覆盖后结果等价、更准确。
-
-`max-width: 100%` 仍然保留 → 导出容器更窄时图依旧等比缩小，不会溢出。
-实测（无头 Edge）：宽容器 → 852×170；窄容器 → 300×60（2000:400 = 5:1，比例不变）。
 
 ### 6.20 插入按「行」还是按「块」由 `resolveInsertAnchor()` 一处决定；改 li 的 DOM 前先想子树
 
@@ -595,10 +582,7 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 2. **匹配不到时必须返回 `null`，不能猜。** 找不到就什么都不做（页内锚点还交回浏览器原生行为），
    宁可「没反应」也不能把读者送到错误的标题。
 
-纯逻辑，可在桩 DOM 上直接断言：从 `js/app.js` 抽取 `slugify` / `anchorLooseKey` /
-`findAnchorElement`，用真实 notes 文件的标题构造桩 `document`（`getElementById` +
-`querySelectorAll` 返回 `{ id, textContent, scrollIntoView }`），断言场景：
-手写 fragment（含顿号/大写）命中、百分号编码命中、精确 id 不受影响、不存在锚点返回 `null`。
+纯逻辑，可在桩 DOM 上直接断言。
 
 ### 6.22 搜索结果的目录归类：树由 `buildSearchDirTree()` 建，状态存「收起的目录」
 
@@ -609,8 +593,7 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
    新搜索（Set 为空）自然落到全部展开；文件组沿用 `searchExpandedFiles`（存展开、默认收起），方向相反别抄错。
 3. **根目录不画头**，直接铺它的子目录与文件；同级目录按 `localeCompare('zh-CN')` 排序，文件保持结果原序。
 
-`countSearchDirHits` 递归统计子树命中数显示在目录头上（收起时也能看出这一支有多少结果）；
-目录头点击只改 `style.display` / 箭头并写回 state（结果每次整块重建 `innerHTML`，不存 state 就丢）。
+`countSearchDirHits` 递归统计子树命中数显示在目录头上；目录头点击只改 `style.display` / 箭头并写回 state（结果每次整块重建 `innerHTML`，不存 state 就丢）。
 
 ### 6.23 阅读现场：三个 localStorage 键 + 三个 CSS 变量（v1.1.25）
 
@@ -658,11 +641,9 @@ fragment 可能是百分号编码（页内 `#%E5%9B%9B…` 不经过调用方解
 
 `#btn-fullpage-edit`（工具栏）与设置里的模式**无关**：两种模式下都能直接进整页编辑。
 弹层是 `index.html` 的常驻节点，事件只在 `bindPageEditorEvents()` 里绑一次，不要写进 `openPageEditor()`（会叠加监听）。
-Esc 是多层共用的键：弹层打开时其它 document 级 Esc 处理器必须 `if (isPageEditorOpen()) return;` **显式让位**
-（`stopPropagation` 挡不住同一节点上的兄弟监听，否则一次 Esc 会连抽屉一起关掉）。
+Esc 归 `layerStack`（`pushLayer` / `popLayer`）统一分发：一次只关**栈顶**那一层，各弹层不再自己挂 document 级 Esc 监听（v1.1.43 已消掉那 20 处手写让位）。
 
-textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软换行**，含无空格的 URL/base64）；
-改回 `pre` 会让长行只能横向滚动 —— 软换行只影响显示，`value` 与 Tab 缩进仍按源码的行/字符处理。
+textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软换行**，含无空格的 URL/base64）；改回 `pre` 只能横向滚动。
 
 ### 6.25 表格单元格编辑：控件格不能是 flex 容器；host 只收直属文本节点（v1.1.36 / v1.1.37）
 
@@ -692,12 +673,24 @@ textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软�
 阅读现场的 `lastPath` / `scrollByPath` / `searchTextCache` 键（`migrateReadingStatePath()`）；
 被改名的正是当前文档时走 `openFile(item, true)`（按新路径取句柄，保留滚动）。
 
-**菜单摆放只允许一个实现**：`clampMenuIntoViewport()` 在 IIFE 顶层，文档列表菜单与正文菜单都调它；
-**不要回到 `Math.min(x, innerWidth - 180)` 这类常数估算**，也不要用 `style.cssText` 把 `.context-menu`
-的视觉再抄一遍（两份迟早走偏）。每加一个菜单项就用**独立布尔**传给 `buildFileMenuHtml()`（§6.10）。
+**菜单摆放只允许一个实现**：`clampMenuIntoViewport()` 在 IIFE 顶层，文档列表菜单与正文菜单都调它；**不要回到 `Math.min(x, innerWidth - 180)` 这类常数估算**，也不要把 `.context-menu` 的视觉用 `style.cssText` 再抄一遍（两份迟早走偏）。每加一个菜单项就用**独立布尔**传给 `buildFileMenuHtml()`（§6.10）。
 
 **顶层函数写成多行函数体**：`scope_check.js` 按「同缩进的单独 `}`」判区间，单行
 `function isRenameOpen() { … }` 会让它把后面的顶层函数误判成嵌套在内。
+
+### 6.27 系统绝对路径：根路径由用户「选」或「填」（v1.1.47）
+
+浏览器拿不到所选目录的系统路径（句柄只有 `name`，`webkitRelativePath` 也只是相对路径），所以工作区根路径（`state.workspaceRoot`）只有两个来源：①「📁 选择」由**本地服务器** `serve.py` 弹系统原生对话框；②手输 / 粘贴（`file://`、缺 zenity 时它是唯一路径）。
+
+- `normalizeWorkspaceRoot()` / `workspaceAbsolutePath()`（`src/10-core-util.js`）是唯一入口；分隔符按**用户输入**判断（盘符 / 反斜杠 = Windows），**不要**探测操作系统。
+- 独立键 `markdown-viewer-workspace-root`，**不进 `state.settings`**；`init()` 必须在 `bindEvents()` **之前**读入，否则首帧菜单文案就错。
+- **写入只有一个出口 `saveWorkspaceRoot()`**：服务端返回的路径也只负责「取值」，落盘前同样过 normalize（不信任外部输入）。
+- 选择器不可用时**置灰 + `title` 说明原因、手输框保留**（§6.4）；取消对话框 = 什么都不改，绝不能清掉已存值；未设置时退回相对路径并在菜单 + toast 讲清原因（`copyPathLabel`，§6.10），询问只做一次、取消不阻断打开目录。
+- 自测：`tests/workspace_root_selfcheck.js`（116 条）+ `tests/choose_dir_selfcheck.js`（135 条，内含真跑服务端逻辑的 `tests/choose_dir_probe.py`），都支持 `REVERSE=1`。
+
+**`/api/choose-dir` 的四道闸门（顺序固定）**：回环来源 → Host 是本机名且端口等于本服务 → Origin 是本页（`null` 拒）→ 自定义头 `X-MD-Chooser: 1`（逼出 CORS 预检，本服务不回应 `OPTIONS`）。另三条：**一次性令牌**（`consume_dir_token()` 用 `pop` 核销，无效时绝不真弹窗）、**不拼命令行**（参数数组 + `shell=False`，Windows 需 `-STA`；输出 UTF-8 解码兜 GBK）、**超时 + 单实例**（`MD_DIR_CHOOSER_TIMEOUT` 默认 180s、`_dir_choice_lock` 非阻塞抢、`finally` 释放）。
+
+失败原因 → 人话只有 `describeWorkspacePickFailure()` 一个出口；`requestWorkspaceRootPick()` 的 Promise **永不 reject**。
 
 ## 7. 如何测试
 
@@ -705,9 +698,7 @@ textarea 用 `white-space: pre-wrap` + `overflow-wrap: anywhere`（长行**软�
 python serve.py          # → http://localhost:8000
 ```
 
-手动测试点：`sample.md` 代码高亮、侧边栏「文档列表/当前大纲」切换、全文搜索、
-导入 `themes/*.json`（如 `keepalived.theme.json`）、主题保存/导出、文件热重载、侧边栏/顶部菜单折叠。
-（注意：仓库里**没有** `keepalived.md`，只有 `themes/keepalived.theme.json`。）
+手动测试点：`sample.md` 代码高亮、侧边栏两页签切换、全文搜索、导入 `themes/*.json`、主题保存/导出、文件热重载、侧栏/顶部菜单折叠。（仓库里**没有** `keepalived.md`，只有 `themes/keepalived.theme.json`。）
 
 ### 用浏览器实测：默认不做，按需才做
 

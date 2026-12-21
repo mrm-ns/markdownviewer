@@ -57,6 +57,66 @@
     return d ? d + '/' + String(name == null ? '' : name) : String(name == null ? '' : name);
   }
 
+  // ---------- 工作区根路径：系统绝对路径（v1.1.47） ----------
+  // 为什么需要它：File System Access API 出于隐私**不暴露**用户所选目录的系统绝对路径
+  // （FileSystemDirectoryHandle 只有 name；webkitRelativePath 也只到「选中目录名/…」），
+  // 浏览器侧没有任何 API 能拿到 `D:\notes`。所以根路径只能由用户**手动提供一次**，
+  // 之后复制文件路径时由这里拼出绝对路径 —— 不得把用户输入描述成「浏览器探测结果」。
+  // normalizeWorkspaceRoot 是唯一校验入口：值会写进 localStorage，还会参与拼路径；
+  // 不规范化就会拼出 `D:\notes\\a.md`、带引号的路径、重复分隔符这类怪串。
+  const WORKSPACE_ROOT_KEY = 'markdown-viewer-workspace-root';
+
+  function pathSeparatorForRoot(root) {
+    // 只按**用户输入的写法**判断分隔符风格：带盘符或反斜杠 = Windows 风格，否则 POSIX 风格。
+    // 不去探测操作系统：用户贴 `D:\notes` 就复制 `D:\notes\a.md`，贴 `/home/me/notes`
+    // 就复制 `/home/me/notes/a.md`；跨平台一致，也不需要假装是浏览器自动探测的。
+    return /^[A-Za-z]:|\\/.test(String(root == null ? '' : root)) ? '\\' : '/';
+  }
+
+  function normalizeWorkspaceRoot(raw) {
+    let s = String(raw == null ? '' : raw)
+      // 控制字符（换行 / 制表 / NUL）压成空格：从资源管理器或终端整行粘贴时
+      // 常带 CRLF，不清掉会把后半行也吞进路径。
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .trim();
+    if (!s) return '';
+    // 「复制文件地址」/ 终端里路径常被引号包住：`"D:\notes"`、`'D:\notes'`
+    if (s.length >= 2) {
+      const head = s.charAt(0);
+      const tail = s.charAt(s.length - 1);
+      if ((head === '"' && tail === '"') || (head === "'" && tail === "'")) {
+        s = s.slice(1, -1).trim();
+      }
+    }
+    if (!s) return '';
+    if (pathSeparatorForRoot(s) === '\\') {
+      const isUnc = s.slice(0, 2) === '\\\\';   // `\\server\share` 的前两个反斜杠要留住
+      s = s.replace(/[\\/]+/g, '\\');
+      if (isUnc) s = '\\' + s;
+      // 结尾分隔符去掉（`D:\notes\` → `D:\notes`），但盘符根 `D:\` 必须保留一个
+      while (s.length > 1 && s.charAt(s.length - 1) === '\\') s = s.slice(0, -1);
+      if (/^[A-Za-z]:$/.test(s)) s += '\\';
+      return s === '\\' ? '' : s;
+    }
+    s = s.replace(/[\\/]+/g, '/');
+    while (s.length > 1 && s.charAt(s.length - 1) === '/') s = s.slice(0, -1);
+    return s;
+  }
+
+  // 拼绝对路径：root 为空 → 原样返回工作区相对路径（调用方据此提示「未设置根路径」）。
+  // 分隔符跟 root 风格走；相对路径里的 `/` 一律换成它，根结尾已有分隔符就不再补一个。
+  function workspaceAbsolutePath(root, relPath) {
+    const r = normalizeWorkspaceRoot(root);
+    const p = String(relPath == null ? '' : relPath)
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    if (!r) return p;
+    if (!p) return r;
+    const sep = pathSeparatorForRoot(r);
+    const joined = p.split('/').join(sep);
+    return r.charAt(r.length - 1) === sep ? r + joined : r + sep + joined;
+  }
+
   // ---------- 回收站路径规则（v1.1.42） ----------
   // 「删除」不是真删：文件被移到工作区根的 .trash/ 目录，可随时还原。
   //   · 回收站文件名：<时间戳>-<原名>（同名冲突时序号插在时间戳之后：<时间戳>-2-<原名>）

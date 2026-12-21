@@ -2678,10 +2678,11 @@
     });
   }
 
-  function copyTextToClipboard(text) {
+  function copyTextToClipboard(text, okMessage) {
+    const doneMessage = okMessage || '已复制';
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () {
-        toast('已复制');
+        toast(doneMessage);
       }).catch(function () {
         toast('复制失败');
       });
@@ -2692,7 +2693,7 @@
       ta.select();
       try {
         document.execCommand('copy');
-        toast('已复制');
+        toast(doneMessage);
       } catch (e) {
         toast('复制失败');
       }
@@ -2840,7 +2841,11 @@
   // 文档列表右键菜单的 HTML（纯函数，便于脱离浏览器验证结构）。
   //
   // 每件事一个**独立布尔**（§6.10 的教训）：关掉「复制文件路径」不许连带把「重命名」也关掉。
-  //   opts.canCopyPath       复制该文件的工作区相对路径（拿不到 path 时传 false，不渲染而不是渲染后点不动）
+  //   opts.canCopyPath       复制该文件的路径（拿不到 path 时传 false，不渲染而不是渲染后点不动）
+  //   opts.copyPathLabel     复制项的**文案**（v1.1.47：设了工作区根路径 = 复制绝对路径，
+  //                          未设置 = 仍复制相对路径并在文案里写明，见 BUG.md BUG-01）。
+  //                          文案是独立字符串参数、不是布尔（§6.10：一个布尔只表达一件事），
+  //                          且必须经 escapeHtml —— 它会被拼进 innerHTML。
   //   opts.canRename         重命名
   //   opts.canRemoveFromList 从列表移除
   //   opts.canCreate         是否渲染「新建文档 / 新建文件夹」这一组（没打开目录 = false，整组不出现）
@@ -2857,7 +2862,7 @@
         menuItemHtml('ctx-new-folder', '📁 新建文件夹', !!o.createDenied, o.createDenied ? deniedTitle : '')
       : '';
     const copyHtml = o.canCopyPath
-      ? '<button id="ctx-copy-path" class="context-menu-item">📋 复制文件路径</button>'
+      ? menuItemHtml('ctx-copy-path', escapeHtml(o.copyPathLabel || '📋 复制文件路径'))
       : '';
     const renameHtml = o.canRename
       ? '<button id="ctx-rename" class="context-menu-item">✏️ 重命名</button>'
@@ -2903,6 +2908,182 @@
   // 把后面几个顶层函数误判成「嵌套在它内部」。
   function isRenameOpen() {
     return promptDialogOpen;
+  }
+
+  // 工作区根路径的校验（v1.1.47）：空 = 允许（「清除」是合法操作，不能让用户只能改不能删）。
+  // rootDialogMode: 'set' | 'clear'。
+  function validateWorkspaceRoot(raw) {
+    const value = normalizeWorkspaceRoot(raw);
+    return { ok: true, name: value, error: '' };
+  }
+
+  // 记录用户「已经提供过根路径 / 主动选择暂不提供」：两个入口都只问一次，
+  // 否则每打开一次文件夹就弹一次，变成新的打扰。
+  let workspaceRootAsked = false;
+  function markWorkspaceRootAsked() {
+    workspaceRootAsked = true;
+    try {
+      localStorage.setItem('markdown-viewer-workspace-root-asked', '1');
+    } catch (e) { /* ignore */ }
+  }
+  function hasWorkspaceRootBeenAsked() {
+    if (workspaceRootAsked) return true;
+    try {
+      return localStorage.getItem('markdown-viewer-workspace-root-asked') === '1';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 「设置工作区根路径」弹层（v1.1.47，BUG.md BUG-01）。
+  // 三个入口共用：打开文件夹成功后、设定默认目录时、设置抽屉的「修改」按钮。
+  // onDone(value) 只在确认时调用；取消什么都不做（**不阻断**调用方后续流程，见 §6.14 口径）。
+  function showWorkspaceRootDialog(opts, onDone) {
+    const o = opts || {};
+    const shell = buildDialogShell({
+      label: '设置工作区根路径',
+      title: o.title || '设置工作区根路径',
+      okLabel: o.okLabel || '保存',
+      onClose: function (value) {
+        if (typeof onDone === 'function') onDone(value);
+      }
+    });
+    if (!shell) return null;
+
+    const label = document.createElement('label');
+    label.className = 'rename-label';
+    label.setAttribute('for', 'rename-input');
+    label.textContent = '工作区根目录的系统绝对路径';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'rename-input';
+    input.className = 'rename-input';
+    input.value = state.workspaceRoot || '';
+    input.setAttribute('placeholder', o.placeholder || '例如 D:\\notes 或 /home/me/notes');
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    shell.body.appendChild(label);
+    // 输入框 + 「📁 选择目录」放在同一行（.inline-row 就是抽屉里那套 flex 度量）：
+    // 手输框**保留**为兜底（没有本地服务器 / 缺 zenity 的机器只能手输，§6.4 口径）。
+    const row = document.createElement('div');
+    row.className = 'inline-row';
+    row.appendChild(input);
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.id = 'btn-rename-pick-dir';
+    pickBtn.className = 'btn';
+    pickBtn.textContent = '📁 选择目录';
+    row.appendChild(pickBtn);
+    shell.body.appendChild(row);
+    const extra = document.createElement('div');
+    extra.className = 'rename-hint';
+    extra.textContent = '点「📁 选择目录」可以由本地服务器弹出系统文件夹对话框直接取路径；' +
+      '浏览器出于隐私不暴露所选文件夹的系统路径，所以也可以手动填写或粘贴。' +
+      '它只保存在本机浏览器里，用于「复制文件路径」时拼出绝对路径。';
+    shell.body.appendChild(extra);
+
+    function sync() {
+      const res = validateWorkspaceRoot(String(input.value == null ? '' : input.value));
+      shell.okBtn.disabled = !res.ok;
+      const blank = !String(input.value == null ? '' : input.value).replace(/\s+/g, '');
+      shell.hint.textContent = res.ok
+        ? (blank ? '留空 = 清除（继续复制工作区相对路径）' : '保存后：复制文件路径 = ' + workspaceAbsolutePath(res.name, 'a.md'))
+        : res.error;
+      shell.hint.classList.toggle('is-error', !res.ok);
+      return res;
+    }
+    function submit() {
+      const res = sync();
+      if (!res.ok) return;
+      shell.close(res.name);
+    }
+    input.addEventListener('input', sync);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    });
+    shell.okBtn.addEventListener('click', submit);
+    // 选中目录 = 直接作为根路径（回填 + 提交，一次点击完成 —— 用户要的就是「当前这个文件夹」）。
+    // 取消 / 失败时**不动输入框里的值**，并把原因写在按钮旁（弹层仍开着可重试或手改）。
+    pickBtn.addEventListener('click', function () {
+      runWorkspaceRootPick(pickBtn, function (path) {
+        input.value = path;
+        sync();
+        submit();
+      });
+    });
+    markWorkspacePickButton(pickBtn, '📁 选择目录');
+    sync();
+    try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+    if (typeof input.select === 'function') input.select();
+    return shell.mask;
+  }
+
+  // 系统目录选择按钮的**统一**外观与可用性（抽屉 / 弹层两处共用，别各写一份）：
+  //   · 没有本地服务器（file://）时置灰，并用 title 讲清原因 —— 宁可显示置灰入口，
+  //     也不要让功能悄悄消失（§6.4）；
+  //   · 有服务器时恢复可用并清掉那条原因。
+  function markWorkspacePickButton(button, label) {
+    if (!button) return;
+    if (typeof label === 'string') button.dataset.idleLabel = label;
+    const text = button.dataset.idleLabel || button.textContent || '';
+    button.textContent = text;
+    const available = workspacePickerAvailable();
+    button.disabled = !available;
+    button.title = available
+      ? '用系统文件夹对话框选择（由本地服务器 serve.py 弹出）'
+      : '需要本地服务器才能弹系统对话框：请用 python serve.py 打开本页，或直接手动填写路径';
+    return available;
+  }
+
+  // 点「📁 选择目录…」的唯一实现（抽屉 / 弹层共用）：
+  // 禁用按钮 → 请求服务器弹框 → 成功交回 onPicked(path)；取消静默；失败只 toast 原因。
+  // **永不抛错、永不阻断调用方流程** —— 弹窗失败最多让人回去手输（§6.27 同款口径）。
+  function runWorkspaceRootPick(button, onPicked) {
+    if (!workspacePickerAvailable()) {
+      toast(describeWorkspacePickFailure('file-protocol').message);
+      return false;
+    }
+    const btn = button || null;
+    const idleLabel = btn ? (btn.dataset.idleLabel || btn.textContent || '') : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ 等待选择…';
+    }
+    const restore = function () {
+      if (!btn) return;
+      btn.textContent = idleLabel;
+      // 恢复时重新按「有没有服务器」判可用性，别无条件 enable
+      markWorkspacePickButton(btn, idleLabel);
+    };
+    toast('已请求系统文件夹对话框，请在弹窗中选择目录（取消不影响已保存的值）');
+    requestWorkspaceRootPick({}).then(function (res) {
+      restore();
+      if (res.ok) {
+        if (typeof onPicked === 'function') onPicked(res.path);
+        return;
+      }
+      // 用户取消：什么都不改，也不打扰（取消是合法操作，不是错误）
+      if (res.reason === 'cancelled') return;
+      toast(res.message);
+    }, function () {
+      restore();
+    });
+    return true;
+  }
+
+  // 「要不要问一次根路径」的决策点（唯一）：用户已经提供过或明确跳过一次就不再问；
+  // 已有根路径时也不问（只在设置抽屉里给「修改」入口）。
+  // 返回 true 表示这次弹了询问层；调用方据此**不**等待它的结果（打开目录流程先继续）。
+  function askWorkspaceRootOnce(onDone) {
+    if (state.workspaceRoot || hasWorkspaceRootBeenAsked()) return false;
+    showWorkspaceRootDialog({}, function (value) {
+      markWorkspaceRootAsked();
+      const saved = saveWorkspaceRoot(value);
+      if (saved) toast('已记录工作区根路径，复制文件路径将得到系统绝对路径');
+      else toast('未设置工作区根路径：复制文件路径仍是工作区相对路径');
+      if (typeof onDone === 'function') onDone(saved);
+    });
+    return true;
   }
 
   // 弹层骨架（重命名 / 新建 / 移动到… 三处共用）：mask + panel + header/body/footer，

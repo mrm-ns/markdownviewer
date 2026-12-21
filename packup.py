@@ -80,6 +80,10 @@ EXCLUDED_ASSETS = {
     'assets/hutao.jpg': 'PDF 水印原图，便携版改用 assets/hutao-logo-300.jpg',
 }
 
+# 目录元数据文件：Windows 资源管理器会在目录里生成 desktop.ini / Thumbs.db，
+# macOS 生成 .DS_Store —— 它们不是素材，不该进便携包（曾混进 assets/ 后被整体打包）。
+SKIP_FILE_NAMES = {'desktop.ini', 'thumbs.db', '.ds_store'}
+
 ASSET_EXT = ('.ico', '.jpg', '.jpeg', '.png', '.svg', '.gif', '.webp', '.woff', '.woff2')
 SCAN_SOURCES = ['index.html', 'app.js', 'js/app.js', 'css/style.css']
 
@@ -107,6 +111,8 @@ def collect_files():
             continue
         for root, _, names in os.walk(dir_path):
             for name in names:
+                if name.lower() in SKIP_FILE_NAMES:   # 目录元数据文件（desktop.ini / Thumbs.db / .DS_Store）
+                    continue
                 rel = os.path.relpath(os.path.join(root, name), BASE)
                 rel = rel.replace('\\', '/')
                 if rel in EXCLUDED_ASSETS:   # 目录里出现「故意不入包」的素材就跳过

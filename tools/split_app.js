@@ -521,6 +521,21 @@ function cmdCheckAll() {
     //   document.getElementById('btn-open-folder').addEventListener('click', async function () {
     // 这一行连同函数体缩进整体变了，逐行比对必然对不上（功能一字未改）。
     'bindFileOpenEvents',
+    // v1.1.47 系统绝对路径（BUG.md BUG-01）：复制路径的 toast 文案要能区分
+    // 「复制了系统绝对路径」与「未设根路径，复制的是相对路径」——
+    // copyTextToClipboard 加了第二参 okMessage（签名变了）、两处写死的 toast('已复制')
+    // 改成 toast(doneMessage)，逐行都对不上（别人的调用点保持旧行为不变）。
+    'copyTextToClipboard',
+    // v1.1.47 系统绝对路径（BUG.md BUG-02）：「📁 选择目录」交给本地服务器弹系统原生对话框，
+    // 手输框降级为兜底。以下三个已有函数是**整段重写**，基线段落一行都对不上：
+    //   · showWorkspaceRootDialog —— 输入框外面多包了一层 .inline-row（与「选择目录」并排）、
+    //     文案从「必须手动填写」改成「可以用系统对话框，也可以手动填写」，并挂上按钮事件；
+    //   · bindThemeDrawerEvents —— 抽屉新增 #btn-workspace-root-pick 的绑定与初始可用性标记；
+    //   · showWorkspaceRootDialog 之外无其它改动，故只登记这两个。
+    // 新增的顶层函数（workspacePickerAvailable / describeWorkspacePickFailure / fetchWithTimeout /
+    // getWorkspacePickHeaders / readWorkspacePickToken / requestWorkspaceRootPick /
+    // markWorkspacePickButton / runWorkspaceRootPick）都是纯新增，基线里没有，无需登记。
+    ['showWorkspaceRootDialog', 'bindThemeDrawerEvents'],
   ];
   // 条目可以是字符串，也可以是名字数组（同一处改动涉及多个函数 / 旧函数名已在基线里消失）。
   // 每个名字都独立在基线里找一次，各自成一条区间。
