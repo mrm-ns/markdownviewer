@@ -3574,3 +3574,269 @@ select.rename-input option {
     margin-top: 24px;
   }
 }
+
+/* ===== v1.1.48 打印样式 =====
+   目标：Ctrl+P / 浏览器「打印」时只印正文 —— 工具栏、侧栏、抽屉、各级菜单、
+   各类弹层与 toast 全部不参与排版；正文适配纸张宽度，图片与表格不溢出。
+   **不改动 PDF 导出**（导出走 buildPdfCss() / buildPdfDocumentHtml()，与这里无关）。
+
+   为什么用 @media print 而不是运行时的打印模式开关：
+   - 打印是浏览器行为（Ctrl+P / 系统打印对话框 / 无头 Edge --print-to-pdf），
+     只有 CSS 媒体查询能覆盖到全部入口；用 JS 在 beforeprint 里改 DOM 会引入
+     状态恢复问题（打印取消后如何回滚），且静默改 DOM 可能被用户看见。
+   - 本段只做「隐藏」与「收窄」，不新增任何 DOM、不依赖 JS，因此关掉 JS 也成立。
+
+   隐藏清单 = 固定在视口上的浮层 + 布局贴边控件：
+     .toolbar / .toolbar-expand-handle / .sidebar / .sidebar-toggle-handle /
+     .sidebar-resizer / .theme-drawer / .context-menu / .tool-dropdown-menu /
+     .export-dropdown-menu / .pdf-modal / .page-editor / .image-lightbox /
+     .code-lang-mask / .rename-mask / .toast / .insert-preview-line /
+     .insert-preview-label / .code-toolbar（代码块右上角的「复制 / 折行」按钮）
+   这些选择器都是界面附属物，正文区块（.markdown-body 及其后代）一律保留。 */
+@media print {
+  /* 纸张边距由 @page 提供：body 的 margin/padding 已清零（见下），
+     若不在 @page 里给边距，用户在打印对话框选「无边距」时正文会顶到纸张边缘。
+     只给边距、不写 size —— 纸张大小仍交给打印对话框 / 用户选择（A4 / Letter 都适用）。 */
+  @page {
+    margin: 12mm 10mm;
+  }
+
+  /* ---- 1. 界面附属物全部不出现在纸上 ---- */
+  .toolbar,
+  .toolbar-expand-handle,
+  .sidebar,
+  .sidebar-toggle-handle,
+  .sidebar-resizer,
+  .theme-drawer,
+  .context-menu,
+  .tool-dropdown-menu,
+  .export-dropdown-menu,
+  .pdf-modal,
+  .page-editor,
+  .image-lightbox,
+  .code-lang-mask,
+  .rename-mask,
+  .toast,
+  .insert-preview-line,
+  .insert-preview-label,
+  .code-toolbar,
+  .welcome-actions,
+  .welcome-hint,
+  .welcome-more {
+    display: none !important;
+  }
+
+  /* 编辑态控件不印：插入框是「还没写进文档」的草稿，表格结构按钮是交互控件，
+     它们在纸上都没有意义，还可能把正文挤变形。 */
+  .insert-editor,
+  .table-edit-colbar,
+  .table-edit-colops,
+  .table-edit-corner,
+  .table-edit-rowops,
+  .table-edit-addrow,
+  .table-edit-ops,
+  .table-edit-tool {
+    display: none !important;
+  }
+
+  /* ---- 2. 页面本身：纸张白底黑字，去掉界面配色与高度限制 ---- */
+  html,
+  body {
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  /* #app 是 flex 列 + height: 100vh 的视口布局；打印时换成普通块级流，
+     否则 100vh 会被当成一页高度、正文被裁在页内。 */
+  #app {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  /* 布局容器与内容区：取消 flex / 滚动 / 内边距，
+     让正文直接成为打印流的主内容（多页由浏览器自动分页）。 */
+  .layout {
+    display: block !important;
+    min-height: 0 !important;
+  }
+
+  .content {
+    overflow: visible !important;
+    padding: 0 !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  /* 阅读宽度是屏幕阅读的折中（默认 900px）：纸上要的是满栏，
+     否则右侧会空出一大块。0 → none 的 JS 口径在这里不适用，直接覆盖成 auto/100%。 */
+  .markdown-body {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* 分块编辑中的 textarea **不隐藏**：它承载的是那一块正文内容本身，
+     隐藏会让那一段在纸上凭空消失。改成按普通正文外观打印。 */
+  .inline-editor,
+  .code-editor {
+    background: transparent !important;
+    color: #000000 !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    resize: none !important;
+    font-family: inherit !important;
+    white-space: pre-wrap !important;
+  }
+
+  /* ---- 3. 正文元素适配纸张 ---- */
+
+  /* 图片不得溢出纸面：屏幕上的 max-width: 100% 相对的是屏幕容器，
+     打印容器更窄时必须再按纸宽收一次（高度交给 auto，绝不写死 —— 见 §6.19）。 */
+  .markdown-body img {
+    max-width: 100% !important;
+    height: auto !important;
+    /* 图片背景：打印一律白底（透明 PNG 在白纸上不需要底板，深色底板反而浪费墨水）。
+       注意只覆盖 background，不动 --md-image-bg 这个设置项本身。 */
+    background: transparent !important;
+  }
+
+  /* 表格：屏幕上是 display:block + overflow:auto（横向滚动），
+     打印时表格必须是真正的 table 布局，否则宽表格会被截断而不是换行/缩窄。
+     用 auto 而不是 fixed：fixed 是等宽分栏，两列的表格会变成各占一半，
+     而内容多的那一列明明需要更宽（实测「一窄一宽」的表格被 fixed 拉成对半很难看）。
+     auto 下只要格内允许折行（overflow-wrap: anywhere），宽表格就会自动缩到纸宽。 */
+  .markdown-body table {
+    display: table !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    table-layout: auto !important;
+  }
+
+  /* 单元格：不可断词，只有超长的「无空格串」（URL / base64 / 长数字）才允许在任意处折行。
+     th 再额外禁止折行 —— 表头通常很短，一旦被折成「IDX_C / OL_A」这种中间断裂的样子，
+     读起来像两个不同的词；宁可让同一列的 td 内容多折几行。 */
+  .markdown-body table th,
+  .markdown-body table td {
+    word-break: normal;
+    overflow-wrap: anywhere;
+    /* 表头底色在黑白打印机上会变成一片灰，改用浅灰 + 黑字保证可读 */
+    background: #f2f2f2 !important;
+    color: #000000 !important;
+    border-color: #999999 !important;
+  }
+
+  .markdown-body table th {
+    overflow-wrap: normal !important;
+  }
+
+  .markdown-body table tr {
+    background: transparent !important;
+  }
+
+  /* 代码块：屏幕上是 overflow:auto 的横向滚动容器，打印时必须允许内容换行，
+     否则超出纸宽的部分直接看不见（打印没有滚动条）。
+     同时统一白底黑字 + 细边框，深浅主题都不影响纸面。
+     边框只加在 pre 上：pre 与 code.hljs 各加一圈会变成双线框。 */
+  .markdown-body pre,
+  .markdown-body pre code.hljs {
+    background: #f6f6f6 !important;
+    color: #000000 !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+  }
+
+  .markdown-body pre {
+    border: 1px solid #dddddd;
+    border-radius: 2px;
+  }
+
+  .markdown-body pre code.hljs,
+  .markdown-body :not(pre) > code {
+    font-size: 10.5pt !important;
+  }
+
+  .markdown-body :not(pre) > code {
+    background: #f2f2f2 !important;
+    color: #000000 !important;
+  }
+
+  /* 正文文字统一黑色：主题里的深色/浅色只服务于屏幕。 */
+  .markdown-body,
+  .markdown-body p,
+  .markdown-body li,
+  .markdown-body blockquote,
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4,
+  .markdown-body h5,
+  .markdown-body h6 {
+    color: #000000 !important;
+  }
+
+  .markdown-body h1,
+  .markdown-body h2 {
+    border-bottom-color: #999999 !important;
+  }
+
+  /* 链接：屏幕上的强调蓝在纸上偏淡，且打印后无法点击 —— 改成黑色下划线。 */
+  .markdown-body a {
+    color: #000000 !important;
+    text-decoration: underline;
+  }
+
+  .markdown-body blockquote {
+    border-left-color: #999999 !important;
+  }
+
+  .markdown-body hr {
+    background-color: #999999 !important;
+  }
+
+  /* 欢迎页（未打开文档时打印）：卡片阴影/圆角对纸张无意义，压平。 */
+  .welcome-card {
+    box-shadow: none !important;
+    border-color: #999999 !important;
+  }
+
+  /* ---- 4. 分页规则：别把标题/代码块/图片切两半 ---- */
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4,
+  .markdown-body h5,
+  .markdown-body h6 {
+    break-after: avoid-page;
+    page-break-after: avoid;
+  }
+
+  .markdown-body pre,
+  .markdown-body table,
+  .markdown-body blockquote,
+  .markdown-body ul,
+  .markdown-body ol {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .markdown-body img {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  /* 背景色 / 彩色必须被允许输出，否则表头灰底与代码块底会被浏览器省略。
+     注意这是对整棵正文树生效的通用开关，不影响正文以外的界面（已全部隐藏）。 */
+  .markdown-body,
+  .markdown-body * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

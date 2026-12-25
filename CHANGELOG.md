@@ -1,5 +1,19 @@
 ---
 
+## [v1.1.48] - 2026-11-28
+### 新增
+- 浏览器打印 / 另存为 PDF（`Ctrl + P`）：`css/style.css` 末尾新增唯一一段 `@media print`，打印时只输出正文——工具栏、侧栏、设置抽屉、右键菜单与下拉菜单、PDF 预览弹层、整页编辑弹层、图片放大层、toast、插入预览线、代码块工具条全部 `display: none`；界面里没有「打印模式」开关，靠媒体查询覆盖所有打印入口（浏览器菜单 / 系统打印对话框 / 无头 `--print-to-pdf` 都算）。
+- 正文适配纸张：`@page` 给 12mm / 10mm 页边距（不写 `size`，纸张大小仍由打印对话框选）；`#app` / `.layout` 由 flex 列换回块级流（原 `height: 100vh` 会把正文裁在一页内）；`.content` 去掉滚动容器；`.markdown-body` 取消屏幕阅读宽度（默认 900px 在纸上右侧空一大块）并铺满可打印宽度。
+- 图片 / 表格 / 代码块不溢出纸面：图片 `max-width: 100% + height: auto`；表格由屏幕上的 `display:block + overflow:auto` 换回 `display: table`、`table-layout: auto`、单元格 `overflow-wrap: anywhere`（超长无空格串如 URL / base64 折行而不裁切），表头单独 `overflow-wrap: normal`（短表头被从中间断成 `IDX_C / OL_A` 很难读）；代码块 `white-space: pre-wrap + overflow: visible`，边框只加在 `pre` 上（与 `code.hljs` 各加一圈会成双线框）。
+- 黑白友好与分页：正文 / 标题 / 链接统一黑字，链接加下划线（黑白打印里颜色信息会丢失）；表头与代码块保留浅灰底（`print-color-adjust: exact`）；标题 `break-after: avoid`、代码块 / 表格 / 引用块 / 列表 / 图片 `break-inside: avoid`，同时写老引擎兼容的 `page-break-*`。
+- 分块编辑中未保存的 textarea **按正文外观打印**（白底黑字、折行、无边框），因为它承载的就是那一块正文——实测隐藏它会让那一段在纸上凭空消失。
+- 新增 `tests/print_css_selfcheck.js`（92 条）：A 段打印段结构（唯一性 / 末尾位置 / 18 个界面选择器逐个点名 / 不许把 `.markdown-body` 与 `.content` 藏掉 / 拼错的 `.table-edit-tools` 不存在），B 段纸张适配约束逐条，C 段「不改变 PDF 导出」（`buildPdfCss` 唯一、导出源码不读 `style.css`、JS 里不许出现 `@media print` / `beforeprint` / `matchMedia('print')` / `print-open`），D 段真起无头 Edge `--print-to-pdf`：界面标记词零泄漏、正文标记词全在、长代码与长单元格尾部仍在、单页与多页分页都验；缺浏览器时明确 skip 而不谎报。已接入 `tests/run_all.js`（正向 11 项、反向协议 A 8 个），支持 `REVERSE=1`（取反后 79 项失败、退出码非零）。
+### 说明
+- **不改变现有 PDF 导出**：导出走 `buildPdfCss()` / `buildPdfDocumentHtml()` 的自包含产物，不读 `css/style.css`，两条路径各自独立；`@page` 边距也没有抄进 JS（同一个值两处各写一份必然走偏，`tests/print_css_selfcheck.js` C4 会拦住）。
+- 为什么不用 JS 打印模式开关：打印入口不止一个，在 `beforeprint` 里改 DOM 需要配套的状态回滚，容易漏；CSS 媒体查询本身就能覆盖全部入口，且不新增 DOM、不依赖 JS。
+- 暗色主题打印同样输出白底黑字（实测 `data-app-theme="dark"` 夹具的 PDF 填充色只剩黑 / 灰 / 白，与浅色夹具的文本输出逐字节一致）；字体族与打印纸张无关。
+- 版本号升到 `1.1.48`（`src/60-ui-init.js` 与 `js/app.js` 的 `(v1.1.48)`、`index.html` 两处 `?v=1.1.48` 一致）；`js/app.js` 逻辑未变（`--diff` 与 `--checkall --baseline` 都零改动），这次改的是 `css/style.css` 与测试 / 文档。
+
 ## [v1.1.47] - 2026-11-25
 ### 新增
 - **系统绝对路径（BUG.md BUG-01）**：设置抽屉「🔗 路径与链接」新增「工作区根目录的系统绝对路径」录入项（保存 / 清除各一键），默认目录下拉新增「🧭 工作区根路径…」主动入口。设置后右键「📋 复制文件路径」会拼出 `D:\notes\a.md` 这类系统绝对路径；未设置时仍复制工作区相对路径，并在菜单文案与 toast 里讲清「未设置工作区根路径，无法拼出系统绝对路径」。浏览器出于隐私不暴露所选文件夹的系统路径，所以这一项由用户手动填写一次，存在独立 localStorage 键（`markdown-viewer-workspace-root`），随时可改可清；另支持 `index.html?root=D:\notes` 由快捷方式带入。打开文件夹 / 设定默认目录成功后会在未设置时顺带询问一次（可取消，不阻断目录打开）。

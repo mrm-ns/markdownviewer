@@ -3,14 +3,14 @@
  * v1.1.44 统一测试入口：一次跑完 tests/*_selfcheck.js + tools/test_table_cells.js
  *
  * 运行：
- *   node tests/run_all.js               # 正向 10 项 → 再跑反向（REVERSE=1）
+ *   node tests/run_all.js               # 正向 11 项 → 再跑反向（REVERSE=1）
  *   node tests/run_all.js --no-reverse  # 只跑正向，并明确报告反向通道已禁用
  *   node tests/run_all.js -v            # 额外打印子进程完整输出（默认只打印摘要）
  *
  * 反向协议有两种，runner 必须分别识别，不能把有效反向误判成「未跑反向 / 意外通过」：
  *
- *   A. 断言取反协议（7 个）：choose_dir / code_toolbar / file_menu_write / file_trash /
- *      layer_stack / workspace_root / tools/test_table_cells。REVERSE=1 时断言全部取反，
+ *   A. 断言取反协议（8 个）：choose_dir / code_toolbar / file_menu_write / file_trash /
+ *      layer_stack / print_css / workspace_root / tools/test_table_cells。REVERSE=1 时断言全部取反，
  *      实现正确就必然出现断言失败 → 退出码非零。
  *
  *   B. 自检反转协议（1 个）：tests/file_menu_rename_selfcheck.js。断言同样取反，
@@ -50,6 +50,7 @@ const REQUIRED_SCRIPTS = [
   'tests/file_trash_selfcheck.js',
   'tests/insert_kinds_selfcheck.js',
   'tests/layer_stack_selfcheck.js',
+  'tests/print_css_selfcheck.js',
   'tests/table_editor_selfcheck.js',
   'tests/workspace_root_selfcheck.js',
   TOOLS_SCRIPT,
@@ -64,6 +65,7 @@ const DISPLAY_NAMES = {
   'tests/file_trash_selfcheck.js': '删除文件走 .trash/ 回收站（v1.1.42）',
   'tests/insert_kinds_selfcheck.js': '右键插入「表格」与「注释块」（v1.1.32）',
   'tests/layer_stack_selfcheck.js': '键盘 / Esc 统一层栈（v1.1.43）',
+  'tests/print_css_selfcheck.js': '打印样式：@media print 隐藏界面 + 正文适配纸张（v1.1.48）',
   'tests/table_editor_selfcheck.js': '表格可视化编辑（加行列，v1.1.33）',
   'tests/workspace_root_selfcheck.js': '系统绝对路径：工作区根路径录入与拼接（v1.1.47）',
   'tools/test_table_cells.js': '表格单元格就地编辑（v1.1.31）',
